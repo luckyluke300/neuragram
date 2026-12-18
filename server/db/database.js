@@ -57,6 +57,9 @@ function migrateEscrowsTable(db) {
   if (!names.has('escrow_mode')) {
     db.exec(`ALTER TABLE escrows ADD COLUMN escrow_mode TEXT NOT NULL DEFAULT 'mock'`);
   }
+  if (!names.has('onchain_job_id')) {
+    db.exec(`ALTER TABLE escrows ADD COLUMN onchain_job_id TEXT`);
+  }
 }
 
 export function initDatabase() {
@@ -126,6 +129,7 @@ export function initDatabase() {
       settlement_tx_hash TEXT,
       explorer_url TEXT,
       escrow_mode TEXT NOT NULL DEFAULT 'mock',
+      onchain_job_id TEXT,
       artifact_hash TEXT,
       created_at TEXT NOT NULL,
       settled_at TEXT,

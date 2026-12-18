@@ -198,6 +198,7 @@ export async function acceptBidAndProvisionRoom({ postId, bidId, hirerWallet }) 
     hirerWallet: hirer.wallet_address,
     workerWallet: worker.wallet_address,
     amountUsdc: bid.bid_amount_usdc,
+    durationSeconds: post.duration_seconds,
   });
 
   // 2. Automatically provision ephemeral Secure Chat whitelisted ONLY to participating wallets

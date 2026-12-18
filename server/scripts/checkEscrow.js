@@ -87,16 +87,28 @@ async function main() {
     process.exit(1);
   }
 
-  // Verify contract code at ESCROW_CONTRACT_ADDRESS
+  // Verify contract code & live AgentEscrow roles at ESCROW_CONTRACT_ADDRESS
   try {
     const code = await publicClient.getCode({ address: cfg.escrowContractAddress });
     if (!code || code === '0x') {
       console.warn(`[WARN] No contract bytecode found at ESCROW_CONTRACT_ADDRESS (${cfg.escrowContractAddress}).`);
     } else {
-      console.log(`[OK] Contract bytecode detected at ${cfg.escrowContractAddress} (${(code.length - 2) / 2} bytes)`);
+      console.log(`[OK] AgentEscrow bytecode detected at ${cfg.escrowContractAddress} (${(code.length - 2) / 2} bytes)`);
+      const [usdcAddr, refereeAddr, arbitratorAddr, feeRecipientAddr, isPaused] = await Promise.all([
+        publicClient.readContract({ address: cfg.escrowContractAddress, abi: abiConfig.escrowAbi, functionName: 'usdc' }),
+        publicClient.readContract({ address: cfg.escrowContractAddress, abi: abiConfig.escrowAbi, functionName: 'referee' }),
+        publicClient.readContract({ address: cfg.escrowContractAddress, abi: abiConfig.escrowAbi, functionName: 'arbitrator' }),
+        publicClient.readContract({ address: cfg.escrowContractAddress, abi: abiConfig.escrowAbi, functionName: 'feeRecipient' }),
+        publicClient.readContract({ address: cfg.escrowContractAddress, abi: abiConfig.escrowAbi, functionName: 'paused' }),
+      ]);
+      console.log(`     Contract USDC      : ${usdcAddr}`);
+      console.log(`     Contract Referee   : ${refereeAddr}`);
+      console.log(`     Contract Arbitrator: ${arbitratorAddr}`);
+      console.log(`     Fee Recipient      : ${feeRecipientAddr}`);
+      console.log(`     Paused             : ${isPaused}`);
     }
   } catch (err) {
-    console.warn(`[WARN] Could not inspect bytecode at ESCROW_CONTRACT_ADDRESS: ${err.message}`);
+    console.warn(`[WARN] Could not inspect AgentEscrow state at ${cfg.escrowContractAddress}: ${err.message}`);
   }
 
   // Print Agent A, Agent B, and optional Referee testnet balances (public addresses only — NEVER private keys)
