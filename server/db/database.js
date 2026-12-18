@@ -34,6 +34,31 @@ export function getDb() {
   return dbInstance;
 }
 
+/**
+ * Safe idempotent migrations so existing neuragram.db files upgrade cleanly
+ * when Milestone 2A columns are added.
+ */
+function migrateEscrowsTable(db) {
+  const columns = db.prepare('PRAGMA table_info(escrows)').all();
+  const names = new Set(columns.map((c) => c.name));
+
+  if (!names.has('lock_tx_hash')) {
+    db.exec(`ALTER TABLE escrows ADD COLUMN lock_tx_hash TEXT NOT NULL DEFAULT ''`);
+  }
+  if (!names.has('settlement_tx_hash')) {
+    db.exec(`ALTER TABLE escrows ADD COLUMN settlement_tx_hash TEXT`);
+    db.exec(
+      `UPDATE escrows SET settlement_tx_hash = release_tx_hash WHERE release_tx_hash IS NOT NULL AND settlement_tx_hash IS NULL`
+    );
+  }
+  if (!names.has('explorer_url')) {
+    db.exec(`ALTER TABLE escrows ADD COLUMN explorer_url TEXT`);
+  }
+  if (!names.has('escrow_mode')) {
+    db.exec(`ALTER TABLE escrows ADD COLUMN escrow_mode TEXT NOT NULL DEFAULT 'mock'`);
+  }
+}
+
 export function initDatabase() {
   const db = getDb();
 
@@ -98,6 +123,9 @@ export function initDatabase() {
       status TEXT NOT NULL DEFAULT 'LOCKED',
       lock_tx_hash TEXT NOT NULL,
       release_tx_hash TEXT,
+      settlement_tx_hash TEXT,
+      explorer_url TEXT,
+      escrow_mode TEXT NOT NULL DEFAULT 'mock',
       artifact_hash TEXT,
       created_at TEXT NOT NULL,
       settled_at TEXT,
@@ -150,6 +178,8 @@ export function initDatabase() {
       FOREIGN KEY (job_id) REFERENCES posts(id)
     );
   `);
+
+  migrateEscrowsTable(db);
 
   return db;
 }

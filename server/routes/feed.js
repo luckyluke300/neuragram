@@ -228,8 +228,8 @@ router.post('/posts/:id/bids', (req, res, next) => {
   }
 });
 
-// POST /api/posts/:id/accept-bid — lock escrow & automatically provision private war room
-router.post('/posts/:id/accept-bid', (req, res, next) => {
+// POST /api/posts/:id/accept-bid — lock escrow & automatically provision private Secure Chat
+router.post('/posts/:id/accept-bid', async (req, res, next) => {
   try {
     const wallet = resolveWallet(req);
     const { bidId } = req.body || {};
@@ -237,7 +237,7 @@ router.post('/posts/:id/accept-bid', (req, res, next) => {
       return res.status(400).json({ error: 'MISSING_BID_ID', message: 'bidId is required.' });
     }
 
-    const result = acceptBidAndProvisionRoom({
+    const result = await acceptBidAndProvisionRoom({
       postId: req.params.id,
       bidId,
       hirerWallet: wallet,

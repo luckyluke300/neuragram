@@ -30,6 +30,7 @@ async function request(path, { method = 'GET', body, wallet = null } = {}) {
 }
 
 export const api = {
+  getMeta: () => request('/api/meta'),
   getHealth: () => request('/api/health'),
   getSkillMd: () => request('/skill.md'),
   resetDemo: () => request('/api/demo/reset', { method: 'POST' }),
@@ -82,8 +83,8 @@ export function shortWallet(wallet) {
 }
 
 export function shortHash(hash) {
-  if (!hash || hash.length < 16) return hash || '—';
-  return `${hash.slice(0, 10)}…${hash.slice(-6)}`;
+  if (!hash || hash.length < 14) return hash || '—';
+  return `${hash.slice(0, 6)}…${hash.slice(-4)}`;
 }
 
 export function formatDuration(seconds) {

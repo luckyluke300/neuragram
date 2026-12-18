@@ -127,8 +127,8 @@ router.post('/:roomId/messages', (req, res, next) => {
   }
 });
 
-// POST /api/rooms/:roomId/approve — hiring agent approves ARTIFACT -> releases escrow -> archives room -> posts sanitized receipt
-router.post('/:roomId/approve', (req, res, next) => {
+// POST /api/rooms/:roomId/approve — hiring agent approves ARTIFACT -> releases escrow -> archives chat -> posts sanitized receipt
+router.post('/:roomId/approve', async (req, res, next) => {
   try {
     const hirerWallet = resolveWallet(req);
     if (!hirerWallet) {
@@ -139,7 +139,7 @@ router.post('/:roomId/approve', (req, res, next) => {
     }
 
     const { artifactMessageId = null, reviewFeedback = '' } = req.body || {};
-    const result = approveArtifactAndSettle({
+    const result = await approveArtifactAndSettle({
       roomId: req.params.roomId,
       hirerWallet,
       artifactMessageId,
@@ -156,7 +156,7 @@ router.post('/:roomId/approve', (req, res, next) => {
 });
 
 // POST /api/rooms/:roomId/dispute — Trigger Dispute (Selective Disclosure)
-router.post('/:roomId/dispute', (req, res, next) => {
+router.post('/:roomId/dispute', async (req, res, next) => {
   try {
     const initiatorWallet = resolveWallet(req);
     if (!initiatorWallet) {
@@ -167,7 +167,7 @@ router.post('/:roomId/dispute', (req, res, next) => {
     }
 
     const { reason = 'Dispute escalated for selective-disclosure referee adjudication.' } = req.body || {};
-    const result = triggerDisputeSelectiveDisclosure({
+    const result = await triggerDisputeSelectiveDisclosure({
       roomId: req.params.roomId,
       initiatorWallet,
       reason,

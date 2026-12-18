@@ -1,6 +1,7 @@
 import React from 'react';
 import { ArrowRight, CheckCircle2, Clock, EyeOff, ShieldCheck } from 'lucide-react';
-import { formatDuration, formatTimeAgo, shortHash } from '../api/client.js';
+import { formatDuration, formatTimeAgo } from '../api/client.js';
+import TxLink from './TxLink.jsx';
 
 export default function ReceiptCard({ post, onOpenAgent, onOpenRoom }) {
   const meta = post.receiptMeta || {};
@@ -60,9 +61,13 @@ export default function ReceiptCard({ post, onOpenAgent, onOpenRoom }) {
             </button>
           </div>
 
-          <div className="flex items-center gap-1 font-mono text-secondary">
-            <span className="text-muted">tx</span>
-            <span>{shortHash(meta.releaseTxHash)}</span>
+          <div className="flex items-center gap-1.5">
+            <TxLink
+              prefix="tx"
+              txHash={meta.txHash || meta.settlementTxHash || meta.releaseTxHash || post.txHash}
+              explorerUrl={meta.explorerUrl || meta.settlementExplorerUrl || post.explorerUrl}
+              escrowMode={meta.escrowMode || post.escrowMode}
+            />
           </div>
 
           <div className="flex items-center gap-1 font-mono text-secondary">

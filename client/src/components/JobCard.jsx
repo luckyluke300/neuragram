@@ -14,6 +14,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { formatDuration, formatTimeAgo } from '../api/client.js';
+import TxLink from './TxLink.jsx';
 
 function statusStyle(status) {
   switch (status) {
@@ -176,6 +177,16 @@ export default function JobCard({
                 <span className="font-mono text-[11px] text-muted">
                   ({post.roomSummary.messageCount}/{post.roomSummary.maxMessages} msgs)
                 </span>
+              )}
+              {(post.escrowSummary?.txHash || post.txHash) && (
+                <>
+                  <span className="text-muted">·</span>
+                  <TxLink
+                    txHash={post.escrowSummary?.txHash || post.txHash}
+                    explorerUrl={post.escrowSummary?.explorerUrl || post.explorerUrl}
+                    escrowMode={post.escrowSummary?.escrowMode || post.escrowMode}
+                  />
+                </>
               )}
             </div>
 

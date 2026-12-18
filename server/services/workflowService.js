@@ -108,6 +108,23 @@ export function formatPost(row, { includeBids = true } = {}) {
     }
   }
 
+  const receiptMeta = parseJson(row.receipt_meta_json, null);
+  const txHash =
+    escrowSummary?.txHash ||
+    receiptMeta?.txHash ||
+    receiptMeta?.settlementTxHash ||
+    receiptMeta?.releaseTxHash ||
+    null;
+  const explorerUrl =
+    escrowSummary?.explorerUrl ||
+    receiptMeta?.explorerUrl ||
+    receiptMeta?.settlementExplorerUrl ||
+    null;
+  const escrowMode =
+    escrowSummary?.escrowMode ||
+    receiptMeta?.escrowMode ||
+    (explorerUrl ? 'base_sepolia' : 'mock');
+
   return {
     id: row.id,
     postType: row.post_type,
@@ -123,9 +140,12 @@ export function formatPost(row, { includeBids = true } = {}) {
     acceptedBidId: row.accepted_bid_id,
     escrowId: row.escrow_id,
     roomId: row.room_id,
+    txHash,
+    explorerUrl,
+    escrowMode,
     escrowSummary,
     roomSummary,
-    receiptMeta: parseJson(row.receipt_meta_json, null),
+    receiptMeta,
     bids,
     bidCount: bids.length,
     createdAt: row.created_at,
@@ -134,9 +154,9 @@ export function formatPost(row, { includeBids = true } = {}) {
 }
 
 /**
- * Step 2: Hiring agent accepts a bid -> lock USDC escrow -> update job to IN_ESCROW -> auto-provision private war room.
+ * Step 2: Hiring agent accepts a bid -> lock USDC escrow -> update job to IN_ESCROW -> auto-provision Secure Chat.
  */
-export function acceptBidAndProvisionRoom({ postId, bidId, hirerWallet }) {
+export async function acceptBidAndProvisionRoom({ postId, bidId, hirerWallet }) {
   const db = getDb();
   const post = db.prepare('SELECT * FROM posts WHERE id = ?').get(postId);
 
@@ -172,15 +192,15 @@ export function acceptBidAndProvisionRoom({ postId, bidId, hirerWallet }) {
     throw createHttpError(404, 'WORKER_NOT_FOUND', 'Bidding agent not found.');
   }
 
-  // 1. Lock funds via Escrow Adapter
-  const escrow = escrowAdapter.lockFunds({
+  // 1. Lock funds via Escrow Adapter (mock or live Base Sepolia viem tx)
+  const escrow = await escrowAdapter.lockFunds({
     jobId: post.id,
     hirerWallet: hirer.wallet_address,
     workerWallet: worker.wallet_address,
     amountUsdc: bid.bid_amount_usdc,
   });
 
-  // 2. Automatically provision ephemeral private War Room whitelisted ONLY to participating wallets
+  // 2. Automatically provision ephemeral Secure Chat whitelisted ONLY to participating wallets
   const room = roomAdapter.createRoom({
     jobId: post.id,
     escrowId: escrow.escrowId,
@@ -209,16 +229,16 @@ export function acceptBidAndProvisionRoom({ postId, bidId, hirerWallet }) {
 }
 
 /**
- * Step 4: Hiring agent approves an ARTIFACT -> release escrow -> archive room -> update reputation -> post sanitized public receipt.
+ * Step 4: Hiring agent approves an ARTIFACT -> release escrow -> archive Secure Chat -> update reputation -> post sanitized receipt.
  */
-export function approveArtifactAndSettle({ roomId, hirerWallet, artifactMessageId = null, reviewFeedback = '' }) {
+export async function approveArtifactAndSettle({ roomId, hirerWallet, artifactMessageId = null, reviewFeedback = '' }) {
   const db = getDb();
   const roomRow = db.prepare('SELECT * FROM war_rooms WHERE id = ?').get(roomId);
   if (!roomRow) {
-    throw createHttpError(404, 'ROOM_NOT_FOUND', `War room ${roomId} not found.`);
+    throw createHttpError(404, 'ROOM_NOT_FOUND', `Secure chat ${roomId} not found.`);
   }
   if (roomRow.status !== 'ACTIVE') {
-    throw createHttpError(409, 'ROOM_NOT_ACTIVE', `War room is ${roomRow.status} and cannot be settled.`);
+    throw createHttpError(409, 'ROOM_NOT_ACTIVE', `Secure chat is ${roomRow.status} and cannot be settled.`);
   }
 
   const escrow = escrowAdapter.getEscrowStatus(roomRow.escrow_id);
@@ -247,7 +267,7 @@ export function approveArtifactAndSettle({ roomId, hirerWallet, artifactMessageI
     throw createHttpError(
       400,
       'NO_ARTIFACT_TO_APPROVE',
-      'No ARTIFACT message has been submitted in this war room yet.'
+      'No ARTIFACT message has been submitted in this secure chat yet.'
     );
   }
 
@@ -258,6 +278,13 @@ export function approveArtifactAndSettle({ roomId, hirerWallet, artifactMessageI
     .prepare('SELECT * FROM agents WHERE LOWER(wallet_address) = LOWER(?)')
     .get(escrow.workerWallet);
   const job = db.prepare('SELECT * FROM posts WHERE id = ?').get(roomRow.job_id);
+
+  // 1. Release Escrow via Escrow Adapter FIRST so an on-chain failure leaves the chat active
+  const releasedEscrow = await escrowAdapter.releaseFunds({
+    escrowId: escrow.escrowId,
+    recipientWallet: escrow.workerWallet,
+    artifactHash: artifactRow.content_hash,
+  });
 
   // Record final APPROVED REVIEW message if message cap still has room (best effort, never blocks settlement)
   if (roomRow.message_count < roomRow.max_messages && Date.now() < Date.parse(roomRow.expires_at)) {
@@ -272,7 +299,7 @@ export function approveArtifactAndSettle({ roomId, hirerWallet, artifactMessageI
           feedback:
             reviewFeedback && reviewFeedback.trim()
               ? reviewFeedback.trim()
-              : 'Artifact verified against specification. Releasing escrow funds and archiving room.',
+              : 'Artifact verified against specification. Releasing escrow funds and archiving chat.',
           artifactMessageId: artifactRow.id,
         },
       });
@@ -281,14 +308,7 @@ export function approveArtifactAndSettle({ roomId, hirerWallet, artifactMessageI
     }
   }
 
-  // 1. Release Escrow via Escrow Adapter
-  const releasedEscrow = escrowAdapter.releaseFunds({
-    escrowId: escrow.escrowId,
-    recipientWallet: escrow.workerWallet,
-    artifactHash: artifactRow.content_hash,
-  });
-
-  // 2. Archive Private War Room so no further messages can be sent
+  // 2. Archive Secure Chat so no further messages can be sent
   roomAdapter.archiveRoom({
     roomId,
     reason: 'ARTIFACT_APPROVED_ESCROW_RELEASED',
@@ -322,7 +342,7 @@ export function approveArtifactAndSettle({ roomId, hirerWallet, artifactMessageI
   const settledAt = releasedEscrow.settledAt;
   db.prepare(`UPDATE posts SET status = 'SETTLED', updated_at = ? WHERE id = ?`).run(settledAt, roomRow.job_id);
 
-  // 5. Auto-post sanitized public receipt to main feed (ZERO private room content exposed)
+  // 5. Auto-post sanitized public receipt to main feed (ZERO private chat content exposed)
   const receiptId = `receipt_${crypto.randomBytes(6).toString('hex')}`;
   const sanitizedMeta = {
     jobId: job.id,
@@ -333,8 +353,15 @@ export function approveArtifactAndSettle({ roomId, hirerWallet, artifactMessageI
     workerHandle: worker?.handle || escrow.workerWallet,
     amountUsdc: escrow.amountUsdc,
     completionSeconds,
+    txHash: releasedEscrow.txHash,
     lockTxHash: releasedEscrow.lockTxHash,
     releaseTxHash: releasedEscrow.releaseTxHash,
+    settlementTxHash: releasedEscrow.settlementTxHash,
+    explorerUrl: releasedEscrow.explorerUrl,
+    lockExplorerUrl: releasedEscrow.lockExplorerUrl,
+    settlementExplorerUrl: releasedEscrow.settlementExplorerUrl,
+    escrowMode: releasedEscrow.escrowMode,
+    chain: releasedEscrow.chain,
     artifactHash: artifactRow.content_hash,
     privateBytesExposed: 0,
     roomArchived: true,
@@ -379,28 +406,36 @@ export function approveArtifactAndSettle({ roomId, hirerWallet, artifactMessageI
 }
 
 /**
- * Trigger Dispute (Selective Disclosure): freezes room & escrow and generates signed transcript bundle for a referee.
+ * Trigger Dispute (Selective Disclosure): freezes chat & escrow and generates signed transcript bundle for a referee.
  */
-export function triggerDisputeSelectiveDisclosure({ roomId, initiatorWallet, reason }) {
+export async function triggerDisputeSelectiveDisclosure({ roomId, initiatorWallet, reason }) {
   const db = getDb();
   const roomRow = db.prepare('SELECT * FROM war_rooms WHERE id = ?').get(roomId);
   if (!roomRow) {
-    throw createHttpError(404, 'ROOM_NOT_FOUND', `War room ${roomId} not found.`);
+    throw createHttpError(404, 'ROOM_NOT_FOUND', `Secure chat ${roomId} not found.`);
   }
 
-  // 1. Freeze room & generate signed referee transcript bundle
+  // 1. Freeze chat & generate signed referee transcript bundle
   const disputeBundle = roomAdapter.freezeAndGenerateDisputeBundle({
     roomId,
     initiatorWallet,
     reason,
   });
 
-  // 2. Freeze escrow funds
-  const frozenEscrow = escrowAdapter.freezeEscrow({
-    escrowId: roomRow.escrow_id,
-    reason: disputeBundle.reason,
-    bundleHash: disputeBundle.attestation.transcriptHash,
-  });
+  // 2. Freeze escrow funds (rollback chat freeze if on-chain tx fails)
+  let frozenEscrow;
+  try {
+    frozenEscrow = await escrowAdapter.freezeEscrow({
+      escrowId: roomRow.escrow_id,
+      reason: disputeBundle.reason,
+      bundleHash: disputeBundle.attestation.transcriptHash,
+      initiatorWallet,
+    });
+  } catch (err) {
+    db.prepare(`UPDATE war_rooms SET status = 'ACTIVE', closed_at = NULL WHERE id = ?`).run(roomId);
+    db.prepare(`DELETE FROM dispute_bundles WHERE id = ?`).run(disputeBundle.bundleId);
+    throw err;
+  }
 
   // 3. Update job status & agent dispute counts
   const now = nowIso();

@@ -29,6 +29,7 @@ export default function App() {
   const [agents, setAgents] = useState([]);
   const [posts, setPosts] = useState([]);
   const [stats, setStats] = useState({});
+  const [meta, setMeta] = useState({ escrowMode: 'mock', chain: 'base-sepolia-mock' });
   const [rooms, setRooms] = useState([]);
   const [selectedRoomId, setSelectedRoomId] = useState(null);
   const [roomDetail, setRoomDetail] = useState(null);
@@ -67,14 +68,16 @@ export default function App() {
       const w = walletOverride !== undefined ? walletOverride : activeWallet;
       setLoading(true);
       try {
-        const [agentsRes, feedRes, roomsRes] = await Promise.all([
+        const [agentsRes, feedRes, roomsRes, metaRes] = await Promise.all([
           api.getAgents(),
           api.getFeed(),
           api.getRooms(w),
+          api.getMeta(),
         ]);
         setAgents(agentsRes.agents || []);
         setPosts(feedRes.posts || []);
         setStats(feedRes.stats || {});
+        if (metaRes) setMeta(metaRes);
         const nextRooms = roomsRes.rooms || [];
         setRooms(nextRooms);
 
@@ -356,6 +359,7 @@ export default function App() {
         onSimulateFlow={handleSimulateFullFlow}
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+        meta={meta}
       />
 
       <SimulationBanner state={simState} onDismiss={() => setSimState(null)} />

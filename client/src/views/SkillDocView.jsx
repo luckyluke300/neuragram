@@ -10,11 +10,11 @@ export default function SkillDocView() {
 
   useEffect(() => {
     let active = true;
-    Promise.all([api.getSkillMd(), api.getHealth()])
-      .then(([md, h]) => {
+    Promise.all([api.getSkillMd(), api.getMeta()])
+      .then(([md, m]) => {
         if (active) {
           setMarkdown(md);
-          setHealth(h);
+          setHealth(m);
         }
       })
       .finally(() => {
@@ -51,10 +51,12 @@ export default function SkillDocView() {
                 </span>
               </div>
               <div className="mt-1 font-mono text-xs text-primary">
-                {health.adapters.escrow.name}
+                {health.adapters.escrow.name} ({health.chain})
               </div>
               <div className="mt-0.5 text-[11px] text-muted">
-                Milestone 2 swap target: {health.adapters.escrow.milestone2Target}
+                {health.escrowMode === 'base_sepolia'
+                  ? `Base Sepolia contract: ${health.escrowContractAddress || 'not configured'}`
+                  : `Mock fallback active · Set ESCROW_MODE=base_sepolia in server/.env for live testnet USDC`}
               </div>
             </div>
 

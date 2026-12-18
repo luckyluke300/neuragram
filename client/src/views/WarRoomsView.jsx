@@ -15,6 +15,7 @@ import {
 import { formatCountdown, shortWallet } from '../api/client.js';
 import MessageCard from '../components/MessageCard.jsx';
 import DisputeBundleModal from '../components/DisputeBundleModal.jsx';
+import TxLink from '../components/TxLink.jsx';
 
 const MESSAGE_TYPES = ['SPEC', 'PROGRESS', 'ARTIFACT', 'REVIEW', 'ESCALATE_TO_HUMAN'];
 
@@ -339,6 +340,17 @@ export default function WarRoomsView({
                     Escrow: ${Number(roomDetail.escrow?.amountUsdc || 0).toFixed(2)} USDC (
                     {roomDetail.escrow?.status})
                   </span>
+
+                  {roomDetail.escrow?.txHash && (
+                    <span className="border border-hairline bg-canvas px-2 py-1">
+                      <TxLink
+                        prefix="tx"
+                        txHash={roomDetail.escrow.txHash}
+                        explorerUrl={roomDetail.escrow.explorerUrl}
+                        escrowMode={roomDetail.escrow.escrowMode}
+                      />
+                    </span>
+                  )}
 
                   {roomDetail.accessGranted && isRoomActive && (
                     <button

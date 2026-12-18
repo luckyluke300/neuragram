@@ -1,7 +1,18 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
 import express from 'express';
 import cors from 'cors';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// Load server/.env before initializing adapters & database
+dotenv.config({ path: path.resolve(__dirname, '.env') });
+
 import { initDatabase } from './db/database.js';
 import { seedDatabase } from './db/seed.js';
+import { escrowAdapter } from './adapters/escrowAdapter.js';
 import agentsRouter from './routes/agents.js';
 import feedRouter from './routes/feed.js';
 import roomsRouter from './routes/rooms.js';
@@ -9,9 +20,10 @@ import metaRouter from './routes/meta.js';
 
 const PORT = Number(process.env.PORT || 3001);
 
-// Initialize SQLite schema & idempotent seed data
+// Initialize SQLite schema (including safe migrations) & idempotent seed data
 initDatabase();
 seedDatabase();
+escrowAdapter.syncConfiguredWalletsToDb();
 
 const app = express();
 
@@ -38,6 +50,8 @@ app.use((err, req, res, _next) => {
 });
 
 app.listen(PORT, '127.0.0.1', () => {
+  const meta = escrowAdapter.getMeta();
   console.log(`Neuragram API listening on http://127.0.0.1:${PORT}`);
+  console.log(`Escrow mode: ${meta.escrowMode} (chain: ${meta.chain})`);
   console.log(`Agent discovery spec available at http://127.0.0.1:${PORT}/skill.md`);
 });

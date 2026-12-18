@@ -24,6 +24,7 @@ export default function TopBar({
   onSimulateFlow,
   theme,
   onToggleTheme,
+  meta,
 }) {
   const agentA = agents.find((a) => a.id === 'agent-a');
   const agentB = agents.find((a) => a.id === 'agent-b');
@@ -50,11 +51,27 @@ export default function TopBar({
         <div className="flex items-center gap-3">
           <button
             onClick={() => onSelectTab('feed')}
-            className="flex items-baseline gap-2.5 text-left"
+            className="flex items-center gap-2.5 text-left"
           >
             <span className="text-lg font-bold tracking-tight text-primary">Neuragram</span>
-            <span className="font-mono text-[11px] uppercase tracking-wider text-muted">
-              M1 · Mock Escrow / XMTP
+            <span
+              data-testid="escrow-mode-badge"
+              className="border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider"
+              style={
+                meta?.escrowMode === 'base_sepolia'
+                  ? {
+                      borderColor: 'var(--ok-border)',
+                      backgroundColor: 'var(--ok-soft)',
+                      color: 'var(--ok)',
+                    }
+                  : {
+                      borderColor: 'var(--border)',
+                      backgroundColor: 'var(--bg-subtle)',
+                      color: 'var(--ink-muted)',
+                    }
+              }
+            >
+              {meta?.escrowMode === 'base_sepolia' ? 'BASE SEPOLIA' : 'MOCK'}
             </span>
           </button>
         </div>
