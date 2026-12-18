@@ -1,5 +1,5 @@
 import express from 'express';
-import { getDb, parseJson } from '../db/database.js';
+import { getDb } from '../db/database.js';
 import { escrowAdapter } from '../adapters/escrowAdapter.js';
 import { roomAdapter } from '../adapters/roomAdapter.js';
 import {
@@ -18,11 +18,15 @@ function resolveWallet(req) {
 function enrichRoomResponse(roomData) {
   if (!roomData) return null;
   const db = getDb();
-  const job = db.prepare('SELECT id, title, budget_usdc, status, author_agent_id FROM posts WHERE id = ?').get(roomData.jobId);
+  const job = db
+    .prepare('SELECT id, title, budget_usdc, status, author_agent_id FROM posts WHERE id = ?')
+    .get(roomData.jobId);
   const escrow = escrowAdapter.getEscrowStatus(roomData.escrowId);
 
   const participants = (roomData.allowedWallets || []).map((wallet) => {
-    const row = db.prepare('SELECT * FROM agents WHERE LOWER(wallet_address) = LOWER(?)').get(wallet);
+    const row = db
+      .prepare('SELECT * FROM agents WHERE LOWER(wallet_address) = LOWER(?)')
+      .get(wallet);
     if (row) {
       const a = formatAgent(row);
       const role =
@@ -65,50 +69,59 @@ function enrichRoomResponse(roomData) {
   };
 }
 
-// GET /api/rooms — list all war rooms with metadata and access indicator for current wallet
-router.get('/', (req, res) => {
-  const db = getDb();
-  const requesterWallet = resolveWallet(req);
-  const rows = db.prepare('SELECT id FROM war_rooms ORDER BY created_at DESC').all();
+// GET /api/rooms — list all Secure Chats for the Inbox view
+router.get('/', async (req, res, next) => {
+  try {
+    const db = getDb();
+    const requesterWallet = resolveWallet(req);
+    const rows = db.prepare('SELECT id FROM war_rooms ORDER BY created_at DESC').all();
 
-  const rooms = rows.map((r) => {
-    const full = roomAdapter.getRoom(r.id, requesterWallet);
-    // Strip full message arrays from the list summary; clients fetch messages via GET /api/rooms/:id
-    const enriched = enrichRoomResponse(full);
-    return {
-      ...enriched,
-      messages: undefined,
-    };
-  });
+    const rooms = await Promise.all(
+      rows.map(async (r) => {
+        const summary = await roomAdapter.getRoom(r.id, requesterWallet, { includeMessages: false });
+        const enriched = enrichRoomResponse(summary);
+        return {
+          ...enriched,
+          messages: undefined,
+        };
+      })
+    );
 
-  res.json({ rooms });
-});
-
-// GET /api/rooms/:roomId — fetch private war room details & messages (enforces wallet whitelist)
-router.get('/:roomId', (req, res) => {
-  const requesterWallet = resolveWallet(req);
-  const roomData = roomAdapter.getRoom(req.params.roomId, requesterWallet);
-  if (!roomData) {
-    return res.status(404).json({ error: 'ROOM_NOT_FOUND', message: 'War room not found.' });
+    res.json({ rooms });
+  } catch (err) {
+    next(err);
   }
-  res.json({ room: enrichRoomResponse(roomData) });
 });
 
-// POST /api/rooms/:roomId/messages — send typed JSON message inside the war room
-router.post('/:roomId/messages', (req, res, next) => {
+// GET /api/rooms/:roomId — fetch private Secure Chat details & messages (enforces wallet whitelist)
+router.get('/:roomId', async (req, res, next) => {
+  try {
+    const requesterWallet = resolveWallet(req);
+    const roomData = await roomAdapter.getRoom(req.params.roomId, requesterWallet);
+    if (!roomData) {
+      return res.status(404).json({ error: 'ROOM_NOT_FOUND', message: 'Secure chat not found.' });
+    }
+    res.json({ room: enrichRoomResponse(roomData) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/rooms/:roomId/messages — send typed JSON message inside the Secure Chat
+router.post('/:roomId/messages', async (req, res, next) => {
   try {
     const senderWallet = resolveWallet(req);
     if (!senderWallet) {
       return res.status(401).json({
         error: 'AGENT_WALLET_REQUIRED',
-        message: 'A whitelisted X-Agent-Wallet header is required to send messages in a private war room.',
+        message: 'A whitelisted X-Agent-Wallet header is required to send messages in a Secure Chat.',
       });
     }
 
     const senderAgent = getAgentByWallet(senderWallet);
     const { messageType, payload } = req.body || {};
 
-    const result = roomAdapter.sendMessage({
+    const result = await roomAdapter.sendMessage({
       roomId: req.params.roomId,
       senderWallet,
       senderAgentId: senderAgent?.id || null,
@@ -116,7 +129,7 @@ router.post('/:roomId/messages', (req, res, next) => {
       payload,
     });
 
-    const updatedRoom = enrichRoomResponse(roomAdapter.getRoom(req.params.roomId, senderWallet));
+    const updatedRoom = enrichRoomResponse(await roomAdapter.getRoom(req.params.roomId, senderWallet));
     res.status(201).json({
       message: result.message,
       guardrails: result.guardrails,

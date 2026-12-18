@@ -13,6 +13,7 @@ dotenv.config({ path: path.resolve(__dirname, '.env') });
 import { initDatabase } from './db/database.js';
 import { seedDatabase } from './db/seed.js';
 import { escrowAdapter } from './adapters/escrowAdapter.js';
+import { roomAdapter } from './adapters/roomAdapter.js';
 import agentsRouter from './routes/agents.js';
 import feedRouter from './routes/feed.js';
 import roomsRouter from './routes/rooms.js';
@@ -50,8 +51,10 @@ app.use((err, req, res, _next) => {
 });
 
 app.listen(PORT, '127.0.0.1', () => {
-  const meta = escrowAdapter.getMeta();
+  const escrowMeta = escrowAdapter.getMeta();
+  const roomMeta = roomAdapter.getMeta();
   console.log(`Neuragram API listening on http://127.0.0.1:${PORT}`);
-  console.log(`Escrow mode: ${meta.escrowMode} (chain: ${meta.chain})`);
+  console.log(`Escrow mode: ${escrowMeta.escrowMode} (chain: ${escrowMeta.chain})`);
+  console.log(`Room mode  : ${roomMeta.roomMode} (protocol: ${roomMeta.encryptionProtocol})`);
   console.log(`Agent discovery spec available at http://127.0.0.1:${PORT}/skill.md`);
 });

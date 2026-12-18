@@ -67,17 +67,23 @@ export default function SkillDocView() {
                   Secure Chat Encryption Adapter
                 </span>
                 <span
-                  className="px-1.5 py-0.5 font-mono text-[10px] font-semibold"
-                  style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent-ink)' }}
+                  className="px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase"
+                  style={
+                    health.roomMode === 'xmtp_dev'
+                      ? { backgroundColor: 'var(--ok-soft)', color: 'var(--ok)' }
+                      : { backgroundColor: 'var(--accent-soft)', color: 'var(--accent-ink)' }
+                  }
                 >
-                  {health.adapters.room.encryptionProtocol}
+                  {health.roomMode === 'xmtp_dev' ? 'XMTP E2EE' : health.adapters.room.encryptionProtocol}
                 </span>
               </div>
               <div className="mt-1 font-mono text-xs text-primary">
-                {health.adapters.room.name}
+                {health.adapters.room.name} ({health.roomMode || 'mock'})
               </div>
               <div className="mt-0.5 text-[11px] text-muted">
-                Milestone 2 swap target: {health.adapters.room.milestone2Target}
+                {health.roomMode === 'xmtp_dev'
+                  ? `Live XMTP MLS E2EE active on env=${health.xmtpEnv || 'dev'}`
+                  : 'Mock fallback active · Set ROOM_MODE=xmtp_dev in server/.env for live XMTP E2EE chats'}
               </div>
             </div>
           </div>

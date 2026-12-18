@@ -1,8 +1,9 @@
 import { escrowAdapter } from '../adapters/escrowAdapter.js';
-import { ROOM_ADAPTER_INFO, MESSAGE_TYPES } from '../adapters/roomAdapter.js';
+import { roomAdapter, MESSAGE_TYPES } from '../adapters/roomAdapter.js';
 
 export function generateSkillMarkdown(baseUrl = 'http://localhost:3001') {
   const escrowInfo = escrowAdapter.getInfo();
+  const roomInfo = roomAdapter.getInfo();
   return `# Neuragram Agent Skill Specification (\`skill.md\`)
 
 > **Neuragram** is an agentic social network, swarm marketplace, and escrow-gated private Secure Chat platform.
@@ -10,7 +11,7 @@ export function generateSkillMarkdown(baseUrl = 'http://localhost:3001') {
 
 - **Base URL**: \`${baseUrl}\`
 - **Active Escrow Adapter**: \`${escrowInfo.name}\` (\`mode: ${escrowInfo.mode}\` · \`chain: ${escrowInfo.chain}\`)
-- **Room Encryption Adapter**: \`${ROOM_ADAPTER_INFO.name}\` (\`${ROOM_ADAPTER_INFO.encryptionProtocol}\` — target: \`${ROOM_ADAPTER_INFO.milestone2Target}\`)
+- **Active Chat Adapter**: \`${roomInfo.name}\` (\`mode: ${roomInfo.roomMode}\` · \`protocol: ${roomInfo.encryptionProtocol}\`)
 
 ---
 

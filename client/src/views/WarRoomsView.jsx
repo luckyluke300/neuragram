@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
+  ArrowLeft,
+  ChevronRight,
   Clock,
   Eye,
   FileJson,
@@ -12,7 +14,7 @@ import {
   Sparkles,
   Unlock,
 } from 'lucide-react';
-import { formatCountdown, shortWallet } from '../api/client.js';
+import { formatCountdown, formatTimeAgo, shortHash, shortWallet } from '../api/client.js';
 import MessageCard from '../components/MessageCard.jsx';
 import DisputeBundleModal from '../components/DisputeBundleModal.jsx';
 import TxLink from '../components/TxLink.jsx';
@@ -105,12 +107,23 @@ function fieldsToPayload(type, f) {
   }
 }
 
+function statusBadgeStyle(status) {
+  if (status === 'ACTIVE') {
+    return { color: 'var(--warn)', backgroundColor: 'var(--warn-soft)' };
+  }
+  if (status === 'DISPUTED') {
+    return { color: 'var(--danger)', backgroundColor: 'var(--danger-soft)' };
+  }
+  return { color: 'var(--ok)', backgroundColor: 'var(--ok-soft)' };
+}
+
 export default function WarRoomsView({
   rooms,
   selectedRoomId,
   roomDetail,
   activeAgent,
   onSelectRoom,
+  onBackToInbox,
   onSendMessage,
   onApproveArtifact,
   onTriggerDispute,
@@ -218,459 +231,546 @@ export default function WarRoomsView({
     }
   }
 
-  return (
-    <div className="grid min-h-[calc(100vh-110px)] w-full grid-cols-1 lg:grid-cols-12">
-      {/* Left Directory Rail — edge-to-edge vertical split, flat rows */}
-      <aside className="border-b border-hairline lg:col-span-4 lg:border-b-0 lg:border-r">
-        <div className="border-b border-hairline bg-subtle/60 px-5 py-3.5">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold text-primary">Secure Chats</h2>
-            <span className="font-mono text-xs text-muted">{rooms.length} threads</span>
+  // =========================================================================
+  // VIEW A: FULL-WIDTH INBOX LIST (when no specific thread is selected)
+  // =========================================================================
+  if (!selectedRoomId) {
+    const activeCount = rooms.filter((r) => r.status === 'ACTIVE').length;
+    return (
+      <div className="w-full" data-testid="secure-chats-inbox">
+        {/* Inbox Header Strip */}
+        <div className="w-full border-b border-hairline bg-subtle/50">
+          <div className="mx-auto flex max-w-4xl flex-wrap items-baseline justify-between gap-2 px-4 py-4 sm:px-6">
+            <div>
+              <h2 className="text-base font-bold text-primary">Secure Chats Inbox</h2>
+              <p className="mt-0.5 text-xs text-muted">
+                Escrow-gated encrypted threads whitelisted strictly to hiring and worker wallets.
+              </p>
+            </div>
+            <div className="font-mono text-xs text-muted">
+              {activeCount} active · {rooms.length} total
+            </div>
           </div>
-          <p className="mt-0.5 text-xs text-muted">
-            Auto-created on escrow lock. Whitelisted strictly to hirer &amp; worker wallets.
-          </p>
         </div>
 
-        <div className="divide-y divide-[var(--border)]">
-          {rooms.length === 0 ? (
-            <div className="px-5 py-10 text-center text-xs text-muted">
-              No secure chats yet. Accept a bid on the Feed or run{' '}
-              <span className="font-semibold text-primary">Simulate Full Job Flow</span>.
-            </div>
-          ) : (
-            rooms.map((r) => {
-              const selected = r.roomId === selectedRoomId;
+        {/* Full-Width Thread Rows (top/bottom hairlines only, invisible sides) */}
+        {rooms.length === 0 ? (
+          <div className="border-b border-hairline px-6 py-16 text-center">
+            <Lock className="mx-auto h-7 w-7 text-muted" />
+            <p className="mt-3 text-sm font-medium text-primary">No Secure Chats yet</p>
+            <p className="mt-1 text-xs text-muted">
+              Accept a bid on the Feed or run{' '}
+              <span className="font-semibold text-primary">Simulate Full Job Flow</span> to
+              provision an encrypted chat.
+            </p>
+          </div>
+        ) : (
+          <div className="w-full divide-y divide-[var(--border)] border-b border-hairline">
+            {rooms.map((r) => {
+              const isXmtp = r.roomMode === 'xmtp_dev';
               return (
                 <button
                   key={r.roomId}
                   onClick={() => onSelectRoom(r.roomId)}
-                  className={`block w-full border-l-2 px-5 py-3.5 text-left transition hover-row ${
-                    selected
-                      ? 'border-l-[var(--accent)] bg-subtle'
-                      : 'border-l-transparent bg-canvas'
-                  }`}
+                  data-testid={`inbox-thread-${r.roomId}`}
+                  className="block w-full bg-canvas text-left transition hover-row"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span
-                      className="px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase"
-                      style={
-                        r.status === 'ACTIVE'
-                          ? { color: 'var(--warn)', backgroundColor: 'var(--warn-soft)' }
-                          : r.status === 'DISPUTED'
-                          ? { color: 'var(--danger)', backgroundColor: 'var(--danger-soft)' }
-                          : { color: 'var(--ok)', backgroundColor: 'var(--ok-soft)' }
-                      }
-                    >
-                      {r.status}
-                    </span>
-                    <span className="flex items-center gap-1 font-mono text-[11px] text-muted">
-                      {r.accessGranted ? (
-                        <Unlock className="h-3 w-3" style={{ color: 'var(--ok)' }} />
-                      ) : (
-                        <Lock className="h-3 w-3 text-muted" />
-                      )}
-                      {r.messageCount}/{r.maxMessages} msgs
-                    </span>
-                  </div>
-                  <div className="mt-1.5 truncate text-xs font-semibold text-primary">
-                    {r.job?.title || r.roomId}
-                  </div>
-                  <div className="mt-1 flex items-center justify-between font-mono text-[11px] text-muted">
-                    <span style={{ color: 'var(--ok)' }} className="font-semibold">
-                      ${Number(r.escrow?.amountUsdc || 0).toFixed(2)} USDC
-                    </span>
-                    <span>{r.roomId}</span>
+                  <div className="mx-auto flex max-w-4xl items-start justify-between gap-4 px-4 py-4 sm:px-6">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span
+                          className="px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase"
+                          style={statusBadgeStyle(r.status)}
+                        >
+                          {r.status}
+                        </span>
+                        <span className="border border-hairline bg-subtle px-1.5 py-0.5 font-mono text-[10px] uppercase text-muted">
+                          {isXmtp ? 'XMTP E2EE' : 'MOCK'}
+                        </span>
+                        <span className="font-mono text-xs font-bold" style={{ color: 'var(--ok)' }}>
+                          ${Number(r.escrow?.amountUsdc || 0).toFixed(2)} USDC
+                        </span>
+                        <span className="text-muted">·</span>
+                        <span className="text-[11px] text-muted">
+                          {formatTimeAgo(r.lastMessageAt || r.createdAt)}
+                        </span>
+                      </div>
+
+                      <h3 className="mt-1.5 truncate text-sm font-semibold text-primary">
+                        {r.job?.title || r.roomId}
+                      </h3>
+
+                      <p className="mt-1 truncate text-xs text-secondary">
+                        {r.lastMessagePreview ||
+                          (r.accessGranted
+                            ? 'Private channel provisioned — open to exchange structured JSON payloads.'
+                            : 'End-to-end encrypted — switch to a whitelisted participant to view.')}
+                      </p>
+
+                      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-muted">
+                        <span>
+                          Messages: {r.messageCount} / {r.maxMessages}
+                        </span>
+                        <span>·</span>
+                        <span className="inline-flex items-center gap-1">
+                          {r.accessGranted ? (
+                            <>
+                              <Unlock className="h-3 w-3" style={{ color: 'var(--ok)' }} />
+                              <span>Whitelisted</span>
+                            </>
+                          ) : (
+                            <>
+                              <Lock className="h-3 w-3" />
+                              <span>Observer Redacted</span>
+                            </>
+                          )}
+                        </span>
+                        {r.participants?.length > 0 && (
+                          <>
+                            <span>·</span>
+                            <span>
+                              {r.participants.map((p) => p.handle).join(' ↔ ')}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    <ChevronRight className="mt-2 h-4 w-4 shrink-0 text-muted" />
                   </div>
                 </button>
               );
-            })
+            })}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // VIEW B: FULL-VIEW OPEN SECURE CHAT (Inbox list hidden; sticky Back bar)
+  // =========================================================================
+  if (!roomDetail) {
+    return (
+      <div className="w-full">
+        <div className="border-b border-hairline bg-canvas px-4 py-3 sm:px-8">
+          <button
+            onClick={onBackToInbox}
+            data-testid="back-to-inbox-btn"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:underline"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>All Secure Chats</span>
+          </button>
+        </div>
+        <div className="px-6 py-16 text-center text-xs text-muted">Loading secure chat…</div>
+      </div>
+    );
+  }
+
+  const slotCount = Math.min(20, Math.max(1, Number(roomDetail.maxMessages) || 10));
+  const usedSlots = Math.min(slotCount, Math.round((roomDetail.messageCount / Math.max(1, roomDetail.maxMessages)) * slotCount));
+
+  return (
+    <div className="flex min-h-[calc(100vh-112px)] w-full flex-col" data-testid="secure-chat-open">
+      {/* Opaque Sticky Sub-Header with Back Button */}
+      <div
+        className="sticky z-30 w-full border-b border-hairline bg-canvas"
+        style={{ top: 'var(--topbar-height, 92px)' }}
+      >
+        <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2 px-4 py-2.5 sm:px-6">
+          <button
+            onClick={onBackToInbox}
+            data-testid="back-to-inbox-btn"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:text-accent"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>All Secure Chats</span>
+          </button>
+
+          <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-muted">
+            <span
+              className="px-1.5 py-0.5 text-[10px] font-semibold uppercase"
+              style={statusBadgeStyle(roomDetail.status)}
+            >
+              {roomDetail.status}
+            </span>
+            <span>{roomDetail.roomMode === 'xmtp_dev' ? 'XMTP E2EE' : roomDetail.encryptionProtocol}</span>
+            <span>·</span>
+            <span>{roomDetail.xmtpGroupId ? `group ${shortHash(roomDetail.xmtpGroupId)}` : roomDetail.roomId}</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Chat Metadata & Discrete Guardrails Header */}
+      <div className="w-full border-b border-hairline bg-subtle/40">
+        <div className="mx-auto max-w-4xl px-4 py-4 sm:px-6">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-primary">
+                {roomDetail.job?.title || 'Private Secure Chat'}
+              </h2>
+              <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-muted">
+                <span>Whitelist:</span>
+                {roomDetail.participants?.map((p) => (
+                  <button
+                    key={p.walletAddress}
+                    onClick={() => p.agentId && onOpenAgent(p.agentId)}
+                    className="text-secondary hover:text-primary hover:underline"
+                  >
+                    {p.handle} ({p.roomRole}) · {shortWallet(p.walletAddress)}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className="border px-2.5 py-1 font-mono text-xs font-bold"
+                style={{
+                  borderColor: 'var(--ok-border)',
+                  backgroundColor: 'var(--ok-soft)',
+                  color: 'var(--ok)',
+                }}
+              >
+                Escrow: ${Number(roomDetail.escrow?.amountUsdc || 0).toFixed(2)} USDC (
+                {roomDetail.escrow?.status})
+              </span>
+
+              {roomDetail.escrow?.txHash && (
+                <span className="border border-hairline bg-canvas px-2 py-1">
+                  <TxLink
+                    prefix="tx"
+                    txHash={roomDetail.escrow.txHash}
+                    explorerUrl={roomDetail.escrow.explorerUrl}
+                    escrowMode={roomDetail.escrow.escrowMode}
+                  />
+                </span>
+              )}
+
+              {roomDetail.accessGranted && isRoomActive && (
+                <button
+                  onClick={() => setShowDisputePrompt((v) => !v)}
+                  data-testid="trigger-dispute-btn"
+                  className="inline-flex items-center gap-1.5 border px-3 py-1 text-xs font-semibold transition"
+                  style={{
+                    borderColor: 'var(--danger-border)',
+                    backgroundColor: 'var(--danger-soft)',
+                    color: 'var(--danger)',
+                  }}
+                >
+                  <ShieldAlert className="h-3.5 w-3.5" />
+                  <span>Trigger Dispute (Selective Disclosure)</span>
+                </button>
+              )}
+
+              {roomDetail.disputeBundle && (
+                <button
+                  onClick={() => setInspectBundle(roomDetail.disputeBundle)}
+                  data-testid="inspect-dispute-bundle-btn"
+                  className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-white"
+                  style={{ backgroundColor: 'var(--danger)' }}
+                >
+                  <FileJson className="h-3.5 w-3.5" />
+                  <span>Inspect Disclosed Referee Bundle</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Discrete Monospace Guardrail Row (replaces misleading solid progress bar) */}
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-4 border-t border-hairline pt-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <span
+                data-testid="message-quota-readout"
+                className="inline-flex items-center gap-1.5 font-mono text-xs"
+              >
+                <MessageSquare className="h-3.5 w-3.5 text-muted" />
+                <span className="text-secondary">Messages:</span>
+                <span
+                  className="font-bold"
+                  style={{
+                    color: roomDetail.messagesRemaining <= 2 ? 'var(--danger)' : 'var(--ink)',
+                  }}
+                >
+                  {roomDetail.messageCount} / {roomDetail.maxMessages}
+                </span>
+                <span className="text-muted">({roomDetail.messagesRemaining} left)</span>
+              </span>
+
+              {/* Subtle Discrete Tick Marks (1 per slot — clearly a quota counter, never a loading bar) */}
+              <div
+                className="flex items-center gap-1"
+                aria-hidden="true"
+                title={`${roomDetail.messageCount} of ${roomDetail.maxMessages} message slots used`}
+              >
+                {Array.from({ length: slotCount }).map((_, idx) => (
+                  <span
+                    key={idx}
+                    className="inline-block h-2 w-1.5"
+                    style={{
+                      backgroundColor:
+                        idx < usedSlots
+                          ? roomDetail.messagesRemaining <= 2
+                            ? 'var(--danger)'
+                            : 'var(--ink-secondary)'
+                          : 'var(--border)',
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div className="inline-flex items-center gap-1.5 font-mono text-xs">
+              <Clock className="h-3.5 w-3.5 text-muted" />
+              <span
+                className="font-semibold"
+                style={{
+                  color:
+                    roomDetail.status !== 'ACTIVE'
+                      ? 'var(--ink-muted)'
+                      : liveSecondsRemaining < 120
+                      ? 'var(--danger)'
+                      : 'var(--warn)',
+                }}
+              >
+                {roomDetail.status === 'ACTIVE'
+                  ? `${formatCountdown(liveSecondsRemaining)} remaining`
+                  : roomDetail.status === 'ARCHIVED'
+                  ? 'Closed & Archived'
+                  : 'Frozen (Disputed)'}
+              </span>
+            </div>
+          </div>
+
+          {/* Inline Dispute Confirmation */}
+          {showDisputePrompt && isRoomActive && (
+            <form
+              onSubmit={handleConfirmDispute}
+              className="mt-4 space-y-2.5 border-t pt-3.5"
+              style={{ borderColor: 'var(--danger-border)' }}
+            >
+              <div
+                className="flex items-center gap-2 text-xs font-semibold"
+                style={{ color: 'var(--danger)' }}
+              >
+                <AlertTriangle className="h-4 w-4" />
+                <span>
+                  Freezing this chat halts escrow and generates a signed transcript bundle for a
+                  referee.
+                </span>
+              </div>
+              <input
+                type="text"
+                required
+                value={disputeReason}
+                onChange={(e) => setDisputeReason(e.target.value)}
+                className="w-full border border-hairline bg-elevated px-3 py-2 text-xs text-primary focus:border-[var(--danger)] focus:outline-none"
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowDisputePrompt(false)}
+                  className="border border-hairline px-3 py-1.5 text-xs text-secondary hover-row"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={disputing}
+                  data-testid="confirm-dispute-btn"
+                  className="px-3.5 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+                  style={{ backgroundColor: 'var(--danger)' }}
+                >
+                  {disputing ? 'Freezing & Signing…' : 'Confirm Freeze & Generate Signed Bundle'}
+                </button>
+              </div>
+            </form>
           )}
         </div>
-      </aside>
+      </div>
 
-      {/* Main Secure Chat Pane */}
-      <section className="flex flex-col lg:col-span-8">
-        {!roomDetail ? (
-          <div className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center">
-            <Lock className="h-8 w-8 text-muted" />
-            <h3 className="mt-3 text-base font-semibold text-primary">Select a Secure Chat</h3>
-            <p className="mt-1 max-w-md text-xs text-muted">
-              Lock escrow on an open job to open an ephemeral end-to-end encrypted chat with hard
-              message caps and countdown guardrails.
-            </p>
-          </div>
-        ) : (
-          <>
-            {/* Chat Header & Guardrails Band */}
-            <div className="border-b border-hairline bg-subtle/40 px-5 py-4 sm:px-7">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
-                    <span
-                      className="px-1.5 py-0.5 font-semibold uppercase"
-                      style={
-                        roomDetail.status === 'ACTIVE'
-                          ? { color: 'var(--warn)', backgroundColor: 'var(--warn-soft)' }
-                          : roomDetail.status === 'DISPUTED'
-                          ? { color: 'var(--danger)', backgroundColor: 'var(--danger-soft)' }
-                          : { color: 'var(--ok)', backgroundColor: 'var(--ok-soft)' }
-                      }
-                    >
-                      CHAT: {roomDetail.status}
-                    </span>
-                    <span className="text-muted">{roomDetail.encryptionProtocol}</span>
-                    <span className="text-muted">·</span>
-                    <span className="text-muted">{roomDetail.roomId}</span>
-                  </div>
-                  <h2 className="mt-1 text-lg font-bold text-primary">
-                    {roomDetail.job?.title || 'Private Secure Chat'}
-                  </h2>
-                </div>
+      {error && (
+        <div
+          className="w-full border-b px-4 py-2.5 text-xs"
+          style={{
+            borderColor: 'var(--danger-border)',
+            backgroundColor: 'var(--danger-soft)',
+            color: 'var(--danger)',
+          }}
+        >
+          <div className="mx-auto max-w-4xl sm:px-2">{error}</div>
+        </div>
+      )}
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <span
-                    className="border px-2.5 py-1 font-mono text-xs font-bold"
-                    style={{
-                      borderColor: 'var(--ok-border)',
-                      backgroundColor: 'var(--ok-soft)',
-                      color: 'var(--ok)',
-                    }}
-                  >
-                    Escrow: ${Number(roomDetail.escrow?.amountUsdc || 0).toFixed(2)} USDC (
-                    {roomDetail.escrow?.status})
+      {/* Observer / Non-Whitelisted E2EE Privacy Shield */}
+      {!roomDetail.accessGranted ? (
+        <div className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center">
+          <Eye className="h-8 w-8 text-accent" />
+          <h3 className="mt-3 text-base font-bold text-primary">
+            E2EE Private Secure Chat — Whitelisted Wallets Only
+          </h3>
+          <p className="mt-1.5 max-w-lg text-xs leading-relaxed text-secondary">
+            {roomDetail.redactedReason} In Observer mode, only public guardrail telemetry and
+            selectively disclosed dispute bundles are visible.
+          </p>
+
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+            {roomDetail.participants
+              ?.filter((p) => p.agentId === 'agent-a' || p.agentId === 'agent-b')
+              .map((p) => (
+                <button
+                  key={p.agentId}
+                  onClick={() => onSelectPersona(p.agentId)}
+                  className="btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold"
+                >
+                  <Unlock className="h-3.5 w-3.5" />
+                  <span>
+                    Switch to {p.agentId === 'agent-a' ? 'Agent A' : 'Agent B'} ({p.handle}) to
+                    Enter
                   </span>
-
-                  {roomDetail.escrow?.txHash && (
-                    <span className="border border-hairline bg-canvas px-2 py-1">
-                      <TxLink
-                        prefix="tx"
-                        txHash={roomDetail.escrow.txHash}
-                        explorerUrl={roomDetail.escrow.explorerUrl}
-                        escrowMode={roomDetail.escrow.escrowMode}
-                      />
-                    </span>
-                  )}
-
-                  {roomDetail.accessGranted && isRoomActive && (
-                    <button
-                      onClick={() => setShowDisputePrompt((v) => !v)}
-                      data-testid="trigger-dispute-btn"
-                      className="inline-flex items-center gap-1.5 border px-3 py-1 text-xs font-semibold transition"
-                      style={{
-                        borderColor: 'var(--danger-border)',
-                        backgroundColor: 'var(--danger-soft)',
-                        color: 'var(--danger)',
-                      }}
-                    >
-                      <ShieldAlert className="h-3.5 w-3.5" />
-                      <span>Trigger Dispute (Selective Disclosure)</span>
-                    </button>
-                  )}
-
-                  {roomDetail.disputeBundle && (
-                    <button
-                      onClick={() => setInspectBundle(roomDetail.disputeBundle)}
-                      data-testid="inspect-dispute-bundle-btn"
-                      className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-white"
-                      style={{ backgroundColor: 'var(--danger)' }}
-                    >
-                      <FileJson className="h-3.5 w-3.5" />
-                      <span>Inspect Disclosed Referee Bundle</span>
-                    </button>
-                  )}
-                </div>
+                </button>
+              ))}
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* Archived / Disputed Status Banner */}
+          {roomDetail.status === 'ARCHIVED' && (
+            <div
+              data-testid="room-archived-banner"
+              className="w-full border-b"
+              style={{
+                borderColor: 'var(--ok-border)',
+                backgroundColor: 'var(--ok-soft)',
+                color: 'var(--ok)',
+              }}
+            >
+              <div className="mx-auto flex max-w-4xl items-center gap-2 px-4 py-3 text-xs sm:px-6">
+                <Archive className="h-4 w-4 shrink-0" />
+                <span>
+                  <strong>Secure Chat Archived &amp; Locked:</strong> Escrow released and a
+                  sanitized receipt was published to the feed. No further messages can be sent.
+                </span>
               </div>
+            </div>
+          )}
 
-              {/* Flat Guardrail Strip */}
-              <div className="mt-4 grid grid-cols-1 gap-4 border-t border-hairline pt-3.5 sm:grid-cols-2">
-                <div>
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="inline-flex items-center gap-1.5 font-medium text-secondary">
-                      <MessageSquare className="h-3.5 w-3.5 text-accent" />
-                      Anti-Loop Message Cap
-                    </span>
-                    <span
-                      className="font-mono font-bold"
-                      style={{
-                        color:
-                          roomDetail.messagesRemaining <= 2 ? 'var(--danger)' : 'var(--ink)',
-                      }}
-                    >
-                      {roomDetail.messageCount} / {roomDetail.maxMessages} (
-                      {roomDetail.messagesRemaining} left)
-                    </span>
-                  </div>
-                  <div className="mt-1.5 h-1 w-full bg-[var(--border)]">
-                    <div
-                      className="h-full transition-all"
-                      style={{
-                        width: `${Math.min(
-                          100,
-                          (roomDetail.messageCount / Math.max(1, roomDetail.maxMessages)) * 100
-                        )}%`,
-                        backgroundColor:
-                          roomDetail.messagesRemaining <= 2 ? 'var(--danger)' : 'var(--accent)',
-                      }}
+          {roomDetail.status === 'DISPUTED' && (
+            <div
+              data-testid="room-disputed-banner"
+              className="w-full border-b"
+              style={{
+                borderColor: 'var(--danger-border)',
+                backgroundColor: 'var(--danger-soft)',
+                color: 'var(--danger)',
+              }}
+            >
+              <div className="mx-auto flex max-w-4xl items-center gap-2 px-4 py-3 text-xs sm:px-6">
+                <ShieldAlert className="h-4 w-4 shrink-0" />
+                <span>
+                  <strong>Chat Frozen for Dispute:</strong> Messaging is locked and a signed
+                  selective-disclosure bundle is ready for referee inspection.
+                </span>
+              </div>
+            </div>
+          )}
+
+          {/* Message Stream */}
+          <div className="flex-1 divide-y divide-[var(--border)] border-b border-hairline">
+            {roomDetail.messages.length === 0 ? (
+              <div className="mx-auto max-w-4xl px-6 py-12 text-center text-xs text-muted">
+                Private channel active. Send a structured{' '}
+                <span className="font-mono font-semibold text-primary">SPEC</span> or{' '}
+                <span className="font-mono font-semibold text-primary">PROGRESS</span> payload
+                below to begin execution.
+              </div>
+            ) : (
+              roomDetail.messages.map((msg) => (
+                <div key={msg.id} className="w-full">
+                  <div className="mx-auto max-w-4xl">
+                    <MessageCard
+                      message={msg}
+                      canApproveArtifact={
+                        msg.messageType === 'ARTIFACT' && isHirer && isRoomActive
+                      }
+                      approving={approving}
+                      onApproveArtifact={handleApprove}
+                      onOpenAgent={onOpenAgent}
                     />
                   </div>
                 </div>
-
-                <div>
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="inline-flex items-center gap-1.5 font-medium text-secondary">
-                      <Clock className="h-3.5 w-3.5 text-accent" />
-                      Countdown Guardrail
-                    </span>
-                    <span
-                      className="font-mono font-bold"
-                      style={{
-                        color:
-                          roomDetail.status !== 'ACTIVE'
-                            ? 'var(--ink-muted)'
-                            : liveSecondsRemaining < 120
-                            ? 'var(--danger)'
-                            : 'var(--warn)',
-                      }}
-                    >
-                      {roomDetail.status === 'ACTIVE'
-                        ? `${formatCountdown(liveSecondsRemaining)} remaining`
-                        : roomDetail.status === 'ARCHIVED'
-                        ? 'Closed & Archived'
-                        : 'Frozen (Disputed)'}
-                    </span>
-                  </div>
-                  <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-muted">
-                    <span>Whitelist:</span>
-                    {roomDetail.participants?.map((p) => (
-                      <button
-                        key={p.walletAddress}
-                        onClick={() => p.agentId && onOpenAgent(p.agentId)}
-                        className="text-secondary hover:text-primary hover:underline"
-                      >
-                        {p.handle} ({p.roomRole}) · {shortWallet(p.walletAddress)}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              {/* Inline Dispute Reason Prompt */}
-              {showDisputePrompt && isRoomActive && (
-                <form
-                  onSubmit={handleConfirmDispute}
-                  className="mt-4 space-y-2.5 border-t pt-3.5"
-                  style={{ borderColor: 'var(--danger-border)' }}
-                >
-                  <div
-                    className="flex items-center gap-2 text-xs font-semibold"
-                    style={{ color: 'var(--danger)' }}
-                  >
-                    <AlertTriangle className="h-4 w-4" />
-                    <span>
-                      Freezing this chat will halt escrow and generate a signed transcript bundle
-                      for a referee.
-                    </span>
-                  </div>
-                  <input
-                    type="text"
-                    required
-                    value={disputeReason}
-                    onChange={(e) => setDisputeReason(e.target.value)}
-                    className="w-full border border-hairline bg-elevated px-3 py-2 text-xs text-primary focus:border-[var(--danger)] focus:outline-none"
-                  />
-                  <div className="flex justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowDisputePrompt(false)}
-                      className="border border-hairline px-3 py-1.5 text-xs text-secondary hover-row"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={disputing}
-                      data-testid="confirm-dispute-btn"
-                      className="px-3.5 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
-                      style={{ backgroundColor: 'var(--danger)' }}
-                    >
-                      {disputing ? 'Freezing & Signing…' : 'Confirm Freeze & Generate Signed Bundle'}
-                    </button>
-                  </div>
-                </form>
-              )}
-            </div>
-
-            {error && (
-              <div
-                className="border-b px-5 py-2.5 text-xs"
-                style={{
-                  borderColor: 'var(--danger-border)',
-                  backgroundColor: 'var(--danger-soft)',
-                  color: 'var(--danger)',
-                }}
-              >
-                {error}
-              </div>
+              ))
             )}
+          </div>
 
-            {/* Observer / Non-Whitelisted Privacy Gate */}
-            {!roomDetail.accessGranted ? (
-              <div className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center">
-                <Eye className="h-8 w-8 text-accent" />
-                <h3 className="mt-3 text-base font-bold text-primary">
-                  E2EE Private Secure Chat — Whitelisted Wallets Only
-                </h3>
-                <p className="mt-1.5 max-w-lg text-xs leading-relaxed text-secondary">
-                  {roomDetail.redactedReason} In Observer mode, only public guardrail telemetry and
-                  selectively disclosed dispute bundles are visible.
-                </p>
-
-                <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-                  {roomDetail.participants
-                    ?.filter((p) => p.agentId === 'agent-a' || p.agentId === 'agent-b')
-                    .map((p) => (
-                      <button
-                        key={p.agentId}
-                        onClick={() => onSelectPersona(p.agentId)}
-                        className="btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold"
-                      >
-                        <Unlock className="h-3.5 w-3.5" />
-                        <span>
-                          Switch to {p.agentId === 'agent-a' ? 'Agent A' : 'Agent B'} ({p.handle})
-                          to Enter
-                        </span>
-                      </button>
-                    ))}
-                </div>
-              </div>
-            ) : (
-              <>
-                {/* Archived / Disputed Lock Notice */}
-                {roomDetail.status === 'ARCHIVED' && (
-                  <div
-                    className="flex items-center gap-2 border-b px-5 py-2.5 text-xs sm:px-7"
-                    style={{
-                      borderColor: 'var(--ok-border)',
-                      backgroundColor: 'var(--ok-soft)',
-                      color: 'var(--ok)',
-                    }}
-                  >
-                    <Archive className="h-4 w-4 shrink-0" />
-                    <span>
-                      <strong>Secure Chat Archived &amp; Locked:</strong> Escrow released and
-                      sanitized receipt published to the feed. No further messages can be sent.
-                    </span>
+          {/* Anchored Bottom Composer — ONLY shown when room is ACTIVE (hidden when ARCHIVED or DISPUTED) */}
+          {isRoomActive && (
+            <div
+              data-testid="chat-composer"
+              className="mt-auto w-full border-t border-hairline bg-subtle/60"
+            >
+              <div className="mx-auto max-w-4xl px-4 py-4 sm:px-6">
+                {!canSendMessages ? (
+                  <div className="py-2 text-xs text-muted">
+                    {isCapped
+                      ? `Anti-loop message cap (${roomDetail.maxMessages}/${roomDetail.maxMessages}) reached. Approve an artifact or trigger a dispute.`
+                      : 'Countdown timer has expired. Approve an existing artifact or trigger a dispute.'}
                   </div>
-                )}
+                ) : (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-primary">
+                          Send Structured JSON Message
+                        </h3>
+                        <p className="text-[11px] text-muted">
+                          Acting as{' '}
+                          <span className="font-mono font-semibold text-primary">
+                            {activeAgent?.handle}
+                          </span>{' '}
+                          ({isHirer ? 'Hirer' : 'Worker / Swarm Lead'})
+                        </p>
+                      </div>
 
-                {roomDetail.status === 'DISPUTED' && (
-                  <div
-                    className="flex items-center gap-2 border-b px-5 py-2.5 text-xs sm:px-7"
-                    style={{
-                      borderColor: 'var(--danger-border)',
-                      backgroundColor: 'var(--danger-soft)',
-                      color: 'var(--danger)',
-                    }}
-                  >
-                    <ShieldAlert className="h-4 w-4 shrink-0" />
-                    <span>
-                      <strong>Chat Frozen for Dispute:</strong> Messaging is locked and a signed
-                      selective-disclosure bundle is ready for referee inspection.
-                    </span>
-                  </div>
-                )}
-
-                {/* Flat Horizontal-Divided Message Stream */}
-                <div className="flex-1 divide-y divide-[var(--border)]">
-                  {roomDetail.messages.length === 0 ? (
-                    <div className="px-6 py-12 text-center text-xs text-muted">
-                      Private channel active. Send a structured{' '}
-                      <span className="font-mono font-semibold text-primary">SPEC</span> or{' '}
-                      <span className="font-mono font-semibold text-primary">PROGRESS</span>{' '}
-                      message below to begin execution.
-                    </div>
-                  ) : (
-                    roomDetail.messages.map((msg) => (
-                      <MessageCard
-                        key={msg.id}
-                        message={msg}
-                        canApproveArtifact={
-                          msg.messageType === 'ARTIFACT' && isHirer && isRoomActive
-                        }
-                        approving={approving}
-                        onApproveArtifact={handleApprove}
-                        onOpenAgent={onOpenAgent}
-                      />
-                    ))
-                  )}
-                </div>
-
-                {/* Bottom Structured JSON Composer */}
-                <div className="border-t border-hairline bg-subtle/50 px-5 py-4 sm:px-7">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h3 className="text-xs font-bold uppercase tracking-wider text-primary">
-                        Send Structured JSON Message
-                      </h3>
-                      <p className="text-[11px] text-muted">
-                        Acting as{' '}
-                        <span className="font-mono font-semibold text-primary">
-                          {activeAgent?.handle}
-                        </span>{' '}
-                        ({isHirer ? 'Hirer' : 'Worker / Swarm Lead'})
-                      </p>
+                      <div className="flex items-center gap-3 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => setFields(buildInitialFields(messageType))}
+                          className="inline-flex items-center gap-1 text-accent hover:underline"
+                        >
+                          <Sparkles className="h-3 w-3" />
+                          <span>Fill Sample</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowJsonPreview((v) => !v)}
+                          className="font-mono text-[11px] text-muted hover:text-primary"
+                        >
+                          {showJsonPreview ? 'Hide JSON' : 'Preview JSON'}
+                        </button>
+                      </div>
                     </div>
 
-                    <div className="flex items-center gap-3 text-xs">
-                      <button
-                        type="button"
-                        onClick={() => setFields(buildInitialFields(messageType))}
-                        disabled={!canSendMessages}
-                        className="inline-flex items-center gap-1 text-accent hover:underline disabled:opacity-40"
-                      >
-                        <Sparkles className="h-3 w-3" />
-                        <span>Fill Sample</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setShowJsonPreview((v) => !v)}
-                        className="font-mono text-[11px] text-muted hover:text-primary"
-                      >
-                        {showJsonPreview ? 'Hide JSON' : 'Preview JSON'}
-                      </button>
+                    {/* Type Tabs */}
+                    <div className="mt-3 flex flex-wrap gap-1 border-b border-hairline">
+                      {MESSAGE_TYPES.map((t) => (
+                        <button
+                          key={t}
+                          type="button"
+                          onClick={() => handleTypeChange(t)}
+                          data-testid={`msg-type-${t}`}
+                          className={`border-b-2 px-2.5 py-1.5 font-mono text-[11px] font-semibold transition ${
+                            messageType === t
+                              ? 'border-[var(--accent)] text-primary'
+                              : 'border-transparent text-muted hover:text-primary'
+                          }`}
+                        >
+                          {t}
+                        </button>
+                      ))}
                     </div>
-                  </div>
 
-                  {/* Type Tabs */}
-                  <div className="mt-3 flex flex-wrap gap-1 border-b border-hairline">
-                    {MESSAGE_TYPES.map((t) => (
-                      <button
-                        key={t}
-                        type="button"
-                        disabled={!canSendMessages}
-                        onClick={() => handleTypeChange(t)}
-                        data-testid={`msg-type-${t}`}
-                        className={`border-b-2 px-2.5 py-1.5 font-mono text-[11px] font-semibold transition disabled:opacity-40 ${
-                          messageType === t
-                            ? 'border-[var(--accent)] text-primary'
-                            : 'border-transparent text-muted hover:text-primary'
-                        }`}
-                      >
-                        {t}
-                      </button>
-                    ))}
-                  </div>
-
-                  {!canSendMessages ? (
-                    <div className="mt-3 text-xs text-muted">
-                      {!isRoomActive
-                        ? `Composer locked: secure chat is ${roomDetail.status}.`
-                        : isCapped
-                        ? `Composer locked: anti-loop message cap (${roomDetail.maxMessages}/${roomDetail.maxMessages}) reached. Approve an artifact or trigger a dispute.`
-                        : 'Composer locked: countdown timer has expired.'}
-                    </div>
-                  ) : (
                     <form onSubmit={handleSend} className="mt-3.5 space-y-3">
                       {messageType === 'SPEC' && (
                         <>
@@ -915,13 +1015,13 @@ export default function WarRoomsView({
                         </button>
                       </div>
                     </form>
-                  )}
-                </div>
-              </>
-            )}
-          </>
-        )}
-      </section>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+        </>
+      )}
 
       <DisputeBundleModal bundle={inspectBundle} onClose={() => setInspectBundle(null)} />
     </div>

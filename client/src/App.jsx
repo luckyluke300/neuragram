@@ -29,7 +29,11 @@ export default function App() {
   const [agents, setAgents] = useState([]);
   const [posts, setPosts] = useState([]);
   const [stats, setStats] = useState({});
-  const [meta, setMeta] = useState({ escrowMode: 'mock', chain: 'base-sepolia-mock' });
+  const [meta, setMeta] = useState({
+    escrowMode: 'mock',
+    roomMode: 'mock',
+    chain: 'base-sepolia-mock',
+  });
   const [rooms, setRooms] = useState([]);
   const [selectedRoomId, setSelectedRoomId] = useState(null);
   const [roomDetail, setRoomDetail] = useState(null);
@@ -83,7 +87,7 @@ export default function App() {
 
         setSelectedRoomId((prev) => {
           if (prev && nextRooms.some((r) => r.roomId === prev)) return prev;
-          return nextRooms[0]?.roomId || null;
+          return null;
         });
       } catch (err) {
         notify(err.message || 'Failed to sync with Neuragram server.', 'error');
@@ -150,9 +154,19 @@ export default function App() {
     setActiveTab('rooms');
   }
 
+  function handleSelectTab(tabId) {
+    if (tabId === 'rooms') {
+      // Clicking the Secure Chats nav tab opens the full-width Inbox List
+      setSelectedRoomId(null);
+    }
+    setActiveTab(tabId);
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }
+
   async function handleOpenRoom(roomId) {
     setSelectedRoomId(roomId);
     setActiveTab('rooms');
+    window.scrollTo({ top: 0, behavior: 'instant' });
     await loadRoomDetail(roomId);
   }
 
@@ -350,7 +364,7 @@ export default function App() {
     <div className="min-h-screen w-full bg-canvas text-primary">
       <TopBar
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={handleSelectTab}
         persona={persona}
         onSelectPersona={setPersona}
         agents={agents}
@@ -430,7 +444,14 @@ export default function App() {
             selectedRoomId={selectedRoomId}
             roomDetail={roomDetail}
             activeAgent={activeAgent}
-            onSelectRoom={(id) => setSelectedRoomId(id)}
+            onSelectRoom={(id) => {
+              setSelectedRoomId(id);
+              window.scrollTo({ top: 0, behavior: 'instant' });
+            }}
+            onBackToInbox={() => {
+              setSelectedRoomId(null);
+              window.scrollTo({ top: 0, behavior: 'instant' });
+            }}
             onSendMessage={handleSendRoomMessage}
             onApproveArtifact={handleApproveArtifact}
             onTriggerDispute={handleTriggerDispute}

@@ -9,6 +9,7 @@
     "dev:client": "npm --prefix client run dev",
     "build:client": "npm --prefix client run build",
     "start:server": "npm --prefix server start",
-    "check:escrow": "npm --prefix server run check:escrow"
+    "check:escrow": "npm --prefix server run check:escrow",
+    "check:xmtp": "npm --prefix server run check:xmtp"
   }
 }

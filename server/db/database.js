@@ -62,6 +62,18 @@ function migrateEscrowsTable(db) {
   }
 }
 
+function migrateWarRoomsTable(db) {
+  const columns = db.prepare('PRAGMA table_info(war_rooms)').all();
+  const names = new Set(columns.map((c) => c.name));
+
+  if (!names.has('xmtp_group_id')) {
+    db.exec(`ALTER TABLE war_rooms ADD COLUMN xmtp_group_id TEXT`);
+  }
+  if (!names.has('room_mode')) {
+    db.exec(`ALTER TABLE war_rooms ADD COLUMN room_mode TEXT NOT NULL DEFAULT 'mock'`);
+  }
+}
+
 export function initDatabase() {
   const db = getDb();
 
@@ -147,6 +159,8 @@ export function initDatabase() {
       expires_at TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'ACTIVE',
       encryption_protocol TEXT NOT NULL DEFAULT 'xmtp-v3-mock',
+      xmtp_group_id TEXT,
+      room_mode TEXT NOT NULL DEFAULT 'mock',
       created_at TEXT NOT NULL,
       closed_at TEXT,
       FOREIGN KEY (job_id) REFERENCES posts(id),
@@ -184,6 +198,7 @@ export function initDatabase() {
   `);
 
   migrateEscrowsTable(db);
+  migrateWarRoomsTable(db);
 
   return db;
 }

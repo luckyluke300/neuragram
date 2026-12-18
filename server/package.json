@@ -6,9 +6,11 @@
   "scripts": {
     "start": "node index.js",
     "dev": "node --watch index.js",
-    "check:escrow": "node scripts/checkEscrow.js"
+    "check:escrow": "node scripts/checkEscrow.js",
+    "check:xmtp": "node scripts/checkXmtp.js"
   },
   "dependencies": {
+    "@xmtp/node-sdk": "^8.0.0",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",

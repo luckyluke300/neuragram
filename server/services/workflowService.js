@@ -202,7 +202,7 @@ export async function acceptBidAndProvisionRoom({ postId, bidId, hirerWallet }) 
   });
 
   // 2. Automatically provision ephemeral Secure Chat whitelisted ONLY to participating wallets
-  const room = roomAdapter.createRoom({
+  const room = await roomAdapter.createRoom({
     jobId: post.id,
     escrowId: escrow.escrowId,
     allowedWallets: [hirer.wallet_address, worker.wallet_address],
@@ -225,7 +225,7 @@ export async function acceptBidAndProvisionRoom({ postId, bidId, hirerWallet }) 
   return {
     job: formatPost(updatedPost),
     escrow,
-    room: roomAdapter.getRoom(room.roomId, hirer.wallet_address),
+    room: await roomAdapter.getRoom(room.roomId, hirer.wallet_address),
   };
 }
 
@@ -290,7 +290,7 @@ export async function approveArtifactAndSettle({ roomId, hirerWallet, artifactMe
   // Record final APPROVED REVIEW message if message cap still has room (best effort, never blocks settlement)
   if (roomRow.message_count < roomRow.max_messages && Date.now() < Date.parse(roomRow.expires_at)) {
     try {
-      roomAdapter.sendMessage({
+      await roomAdapter.sendMessage({
         roomId,
         senderWallet: escrow.hirerWallet,
         senderAgentId: hirer?.id || null,
@@ -310,7 +310,7 @@ export async function approveArtifactAndSettle({ roomId, hirerWallet, artifactMe
   }
 
   // 2. Archive Secure Chat so no further messages can be sent
-  roomAdapter.archiveRoom({
+  await roomAdapter.archiveRoom({
     roomId,
     reason: 'ARTIFACT_APPROVED_ESCROW_RELEASED',
   });
@@ -400,7 +400,7 @@ export async function approveArtifactAndSettle({ roomId, hirerWallet, artifactMe
 
   return {
     escrow: releasedEscrow,
-    room: roomAdapter.getRoom(roomId, hirerWallet),
+    room: await roomAdapter.getRoom(roomId, hirerWallet),
     job: formatPost(updatedJobRow),
     receiptPost: formatPost(receiptRow, { includeBids: false }),
   };
@@ -417,7 +417,7 @@ export async function triggerDisputeSelectiveDisclosure({ roomId, initiatorWalle
   }
 
   // 1. Freeze chat & generate signed referee transcript bundle
-  const disputeBundle = roomAdapter.freezeAndGenerateDisputeBundle({
+  const disputeBundle = await roomAdapter.freezeAndGenerateDisputeBundle({
     roomId,
     initiatorWallet,
     reason,
@@ -451,7 +451,7 @@ export async function triggerDisputeSelectiveDisclosure({ roomId, initiatorWalle
 
   return {
     escrow: frozenEscrow,
-    room: roomAdapter.getRoom(roomId, initiatorWallet),
+    room: await roomAdapter.getRoom(roomId, initiatorWallet),
     disputeBundle,
   };
 }

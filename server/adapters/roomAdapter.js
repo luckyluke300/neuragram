@@ -1,18 +1,27 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { privateKeyToAccount } from 'viem/accounts';
 import { getDb, nowIso, parseJson } from '../db/database.js';
 
 /**
- * Private War Room Adapter Boundary (Milestone 1: Local Mock -> Milestone 2: XMTP E2EE)
+ * Dual-Mode Secure Chat Adapter (Milestone 2B — @xmtp/node-sdk@8.0.0 E2EE + Local Mock Fallback)
  *
- * To upgrade to Milestone 2 (`@xmtp/node-sdk`), replace the transport/encryption methods
- * below while preserving the exact interface, whitelist guardrails, and typed payloads.
+ * Routes Secure Chat operations via `process.env.ROOM_MODE`:
+ * - "mock" (default): Local SQLite simulated E2EE channels (zero external network needed).
+ * - "xmtp_dev": Real XMTP MLS end-to-end encrypted group chats via `@xmtp/node-sdk` v8,
+ *   managing per-agent local encrypted databases under `server/data/xmtp/`.
  */
 
-export const ROOM_ADAPTER_INFO = {
-  name: 'MockXmtpRoomAdapter',
-  mode: 'mock',
-  encryptionProtocol: 'xmtp-v3-mock',
-  milestone2Target: '@xmtp/node-sdk (XMTP End-to-End Encrypted Group Rooms)',
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const XMTP_STORAGE_ROOT = path.resolve(__dirname, '../data/xmtp');
+
+const XMTP_BACKEND_URLS = {
+  dev: 'https://grpc.dev.xmtp.network:443',
+  production: 'https://grpc.production.xmtp.network:443',
+  local: 'http://localhost:5556',
 };
 
 export const MESSAGE_TYPES = [
@@ -32,8 +41,42 @@ function createHttpError(status, code, message) {
   return err;
 }
 
+export function getRoomMode() {
+  const raw = String(process.env.ROOM_MODE || 'mock').trim().toLowerCase();
+  return raw === 'xmtp_dev' ? 'xmtp_dev' : 'mock';
+}
+
+export function getXmtpEnv() {
+  return String(process.env.XMTP_ENV || 'dev').trim().toLowerCase() || 'dev';
+}
+
+export function resolveXmtpBackendUrl(envName = getXmtpEnv()) {
+  if (/^https?:\/\//i.test(envName)) return envName;
+  return XMTP_BACKEND_URLS[envName] || XMTP_BACKEND_URLS.dev;
+}
+
+function normalizeHex32(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const clean = trimmed.startsWith('0x') ? trimmed.slice(2) : trimmed;
+  if (!/^[0-9a-fA-F]{64}$/.test(clean)) return null;
+  return clean;
+}
+
+function hex32ToBytes(clean64Hex) {
+  return Uint8Array.from(Buffer.from(clean64Hex, 'hex'));
+}
+
+export const ROOM_ADAPTER_INFO = {
+  name: 'MockXmtpRoomAdapter',
+  mode: 'mock',
+  encryptionProtocol: 'xmtp-v3-mock',
+  milestone2Target: '@xmtp/node-sdk v8 (set ROOM_MODE=xmtp_dev in server/.env)',
+};
+
 /**
- * Validates typed JSON payloads for private war room messages.
+ * Validates typed JSON payloads for private Secure Chat messages.
  */
 export function validateStructuredPayload(messageType, payload) {
   if (!MESSAGE_TYPES.includes(messageType)) {
@@ -155,9 +198,184 @@ export function validateStructuredPayload(messageType, payload) {
   }
 }
 
-class MockXmtpRoomAdapter {
+function summarizeMessageForInbox(messageType, payload) {
+  if (!payload || typeof payload !== 'object') return `${messageType} payload`;
+  switch (messageType) {
+    case 'SPEC':
+      return `[SPEC] ${payload.summary || ''}`.trim();
+    case 'PROGRESS':
+      return `[PROGRESS ${payload.percentComplete ?? 0}%] ${payload.summary || ''}`.trim();
+    case 'ARTIFACT':
+      return `[ARTIFACT] ${payload.title || payload.summary || ''}`.trim();
+    case 'REVIEW':
+      return `[REVIEW: ${payload.verdict || 'DONE'}] ${payload.feedback || ''}`.trim();
+    case 'ESCALATE_TO_HUMAN':
+      return `[ESCALATE: ${payload.severity || 'MEDIUM'}] ${payload.reason || ''}`.trim();
+    default:
+      return `[${messageType}]`;
+  }
+}
+
+class XmtpClientManager {
+  constructor() {
+    this.sdkPromise = null;
+    this.clientCache = new Map(); // lower(address) -> Promise<Client>
+  }
+
+  getConfig() {
+    const env = getXmtpEnv();
+    const backendUrl = resolveXmtpBackendUrl(env);
+    const dbEncryptionKeyHex = normalizeHex32(process.env.XMTP_DB_ENCRYPTION_KEY);
+    const agentAKeyHex = normalizeHex32(process.env.AGENT_A_PRIVATE_KEY);
+    const agentBKeyHex = normalizeHex32(process.env.AGENT_B_PRIVATE_KEY);
+    const refereeKeyHex = normalizeHex32(process.env.REFEREE_PRIVATE_KEY);
+
+    return {
+      env,
+      backendUrl,
+      dbEncryptionKeyHex,
+      agentAKeyHex,
+      agentBKeyHex,
+      refereeKeyHex,
+    };
+  }
+
+  validateConfig() {
+    const cfg = this.getConfig();
+    const missing = [];
+    if (!cfg.dbEncryptionKeyHex) {
+      missing.push('XMTP_DB_ENCRYPTION_KEY (64-hex / 32-byte encryption key)');
+    }
+    if (!cfg.agentAKeyHex) {
+      missing.push('AGENT_A_PRIVATE_KEY (64-hex testnet burner key)');
+    }
+    if (!cfg.agentBKeyHex) {
+      missing.push('AGENT_B_PRIVATE_KEY (64-hex testnet burner key)');
+    }
+    if (missing.length > 0) {
+      throw createHttpError(
+        503,
+        'XMTP_CONFIG_ERROR',
+        `ROOM_MODE=xmtp_dev is enabled, but required server/.env settings are missing or invalid: ${missing.join(', ')}. Run "npm run check:xmtp" or set ROOM_MODE=mock.`
+      );
+    }
+    return cfg;
+  }
+
+  async loadSdk() {
+    if (!this.sdkPromise) {
+      this.sdkPromise = import('@xmtp/node-sdk').catch((err) => {
+        this.sdkPromise = null;
+        throw createHttpError(
+          503,
+          'XMTP_SDK_LOAD_FAILED',
+          `Failed to load @xmtp/node-sdk native bindings on this host: ${err.message}. Switch ROOM_MODE=mock to use local fallback.`
+        );
+      });
+    }
+    return this.sdkPromise;
+  }
+
+  resolvePrivateKeyForWallet(walletAddress) {
+    const cfg = this.getConfig();
+    const keys = [cfg.agentAKeyHex, cfg.agentBKeyHex, cfg.refereeKeyHex].filter(Boolean);
+    if (!walletAddress) return null;
+    const target = walletAddress.toLowerCase();
+    for (const hex of keys) {
+      const addr = privateKeyToAccount(`0x${hex}`).address.toLowerCase();
+      if (addr === target) return hex;
+    }
+    return null;
+  }
+
+  async getClientForWallet(walletAddress) {
+    const cfg = this.validateConfig();
+    const keyHex = this.resolvePrivateKeyForWallet(walletAddress);
+    if (!keyHex) {
+      throw createHttpError(
+        403,
+        'XMTP_SIGNER_NOT_CONFIGURED',
+        `No XMTP signer private key configured in server/.env for wallet ${walletAddress}. Configure AGENT_A_PRIVATE_KEY / AGENT_B_PRIVATE_KEY or use ROOM_MODE=mock.`
+      );
+    }
+
+    const derivedAddress = privateKeyToAccount(`0x${keyHex}`).address.toLowerCase();
+    if (!this.clientCache.has(derivedAddress)) {
+      const initPromise = (async () => {
+        const xmtp = await this.loadSdk();
+        const dir = path.join(XMTP_STORAGE_ROOT, cfg.env, derivedAddress);
+        fs.mkdirSync(dir, { recursive: true });
+
+        const signer = await xmtp.localSignerFromPrivateKey(hex32ToBytes(keyHex));
+        const client = await xmtp.Client.create(signer, {
+          backend: {
+            url: cfg.backendUrl,
+            appVersion: 'neuragram/0.2.0',
+          },
+          storage: {
+            location: { directory: dir },
+            encryptionKey: hex32ToBytes(cfg.dbEncryptionKeyHex),
+          },
+        });
+        return client;
+      })().catch((err) => {
+        this.clientCache.delete(derivedAddress);
+        if (err.status) throw err;
+        throw createHttpError(
+          502,
+          'XMTP_INIT_FAILED',
+          `Failed to initialize XMTP client (${cfg.env} @ ${cfg.backendUrl}): ${err.message}. Run "npm run check:xmtp" or set ROOM_MODE=mock.`
+        );
+      });
+
+      this.clientCache.set(derivedAddress, initPromise);
+    }
+
+    return this.clientCache.get(derivedAddress);
+  }
+}
+
+const xmtpManager = new XmtpClientManager();
+
+class RoomAdapter {
+  getMode() {
+    return getRoomMode();
+  }
+
   getInfo() {
-    return ROOM_ADAPTER_INFO;
+    const mode = getRoomMode();
+    if (mode === 'xmtp_dev') {
+      const cfg = xmtpManager.getConfig();
+      return {
+        name: 'XmtpNodeSdkV8RoomAdapter',
+        mode: 'xmtp_dev',
+        roomMode: 'xmtp_dev',
+        xmtpEnv: cfg.env,
+        backendUrl: cfg.backendUrl,
+        encryptionProtocol: `xmtp-mls-${cfg.env}`,
+        xmtpConfigured: Boolean(cfg.dbEncryptionKeyHex && cfg.agentAKeyHex && cfg.agentBKeyHex),
+      };
+    }
+    return {
+      ...ROOM_ADAPTER_INFO,
+      roomMode: 'mock',
+      xmtpEnv: getXmtpEnv(),
+      xmtpConfigured: Boolean(
+        xmtpManager.getConfig().dbEncryptionKeyHex &&
+          xmtpManager.getConfig().agentAKeyHex &&
+          xmtpManager.getConfig().agentBKeyHex
+      ),
+    };
+  }
+
+  getMeta() {
+    const info = this.getInfo();
+    return {
+      roomMode: info.roomMode,
+      xmtpEnv: info.xmtpEnv,
+      encryptionProtocol: info.encryptionProtocol,
+      xmtpConfigured: info.xmtpConfigured,
+    };
   }
 
   isWalletWhitelisted(allowedWallets, wallet) {
@@ -167,9 +385,10 @@ class MockXmtpRoomAdapter {
   }
 
   /**
-   * Provisions an ephemeral private war room whitelisted strictly to participating wallets.
+   * Provisions an ephemeral Secure Chat whitelisted strictly to participating wallets.
+   * When ROOM_MODE=xmtp_dev, creates a real XMTP MLS E2EE group chat between the participants.
    */
-  createRoom({ jobId, escrowId, allowedWallets, maxMessages = 10, durationSeconds = 900 }) {
+  async createRoom({ jobId, escrowId, allowedWallets, maxMessages = 10, durationSeconds = 900 }) {
     const db = getDb();
     const dedupedWallets = Array.from(
       new Map((allowedWallets || []).map((w) => [String(w).toLowerCase(), String(w)])).values()
@@ -179,7 +398,7 @@ class MockXmtpRoomAdapter {
       throw createHttpError(
         400,
         'INVALID_WHITELIST',
-        'At least two distinct participant wallets are required to create a private war room.'
+        'At least two distinct participant wallets are required to create a Secure Chat.'
       );
     }
 
@@ -189,12 +408,70 @@ class MockXmtpRoomAdapter {
     const createdAt = nowIso();
     const expiresAt = new Date(Date.now() + duration * 1000).toISOString();
 
+    const mode = getRoomMode();
+    let xmtpGroupId = null;
+    let encryptionProtocol = 'xmtp-v3-mock';
+
+    if (mode === 'xmtp_dev') {
+      const cfg = xmtpManager.validateConfig();
+      const [hirerWallet, ...peerWallets] = dedupedWallets;
+
+      const hirerClient = await xmtpManager.getClientForWallet(hirerWallet);
+      const memberInboxIds = [];
+      const memberIdentities = [];
+
+      for (const peerWallet of peerWallets) {
+        if (xmtpManager.resolvePrivateKeyForWallet(peerWallet)) {
+          // Initialize local managed peer client so its XMTP inbox is registered on dev immediately
+          const peerClient = await xmtpManager.getClientForWallet(peerWallet);
+          memberInboxIds.push(peerClient.inboxId);
+        } else {
+          memberIdentities.push({
+            identifier: peerWallet.toLowerCase(),
+            kind: 'ethereum',
+          });
+        }
+      }
+
+      let group;
+      try {
+        const membersArg = memberIdentities.length > 0
+          ? [
+              ...memberInboxIds.map(() => null).filter(Boolean),
+              ...peerWallets.map((w) => ({ identifier: w.toLowerCase(), kind: 'ethereum' })),
+            ]
+          : memberInboxIds;
+
+        group = await hirerClient.conversations.createGroup(membersArg, {
+          name: `Neuragram ${roomId}`,
+          description: `Escrow-gated E2EE Secure Chat for job ${jobId}`,
+        });
+        xmtpGroupId = group.id;
+        encryptionProtocol = `xmtp-mls-${cfg.env}`;
+
+        // Sync managed peer clients so the new E2EE group is immediately discoverable
+        for (const peerWallet of peerWallets) {
+          if (xmtpManager.resolvePrivateKeyForWallet(peerWallet)) {
+            const peerClient = await xmtpManager.getClientForWallet(peerWallet);
+            await peerClient.conversations.sync();
+          }
+        }
+      } catch (err) {
+        if (err.status) throw err;
+        throw createHttpError(
+          502,
+          'XMTP_GROUP_CREATE_FAILED',
+          `Failed to create XMTP E2EE group on ${cfg.env}: ${err.message}`
+        );
+      }
+    }
+
     db.prepare(`
       INSERT INTO war_rooms (
         id, job_id, escrow_id, allowed_wallets_json, max_messages,
         message_count, duration_seconds, expires_at, status,
-        encryption_protocol, created_at, closed_at
-      ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, 'ACTIVE', ?, ?, NULL)
+        encryption_protocol, xmtp_group_id, room_mode, created_at, closed_at
+      ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, 'ACTIVE', ?, ?, ?, ?, NULL)
     `).run(
       roomId,
       jobId,
@@ -203,7 +480,9 @@ class MockXmtpRoomAdapter {
       cap,
       duration,
       expiresAt,
-      ROOM_ADAPTER_INFO.encryptionProtocol,
+      encryptionProtocol,
+      xmtpGroupId,
+      mode,
       createdAt
     );
 
@@ -219,21 +498,24 @@ class MockXmtpRoomAdapter {
       expiresAt,
       secondsRemaining: duration,
       status: 'ACTIVE',
-      encryptionProtocol: ROOM_ADAPTER_INFO.encryptionProtocol,
+      encryptionProtocol,
+      xmtpGroupId,
+      roomMode: mode,
       createdAt,
       closedAt: null,
     };
   }
 
   /**
-   * Sends a structured JSON message inside a private war room with full whitelist & guardrail enforcement.
+   * Sends a structured JSON message inside a Secure Chat with whitelist & anti-loop guardrail enforcement.
+   * When the room uses XMTP (`room_mode === 'xmtp_dev'`), publishes the envelope over the XMTP E2EE group.
    */
-  sendMessage({ roomId, senderWallet, senderAgentId = null, messageType, payload }) {
+  async sendMessage({ roomId, senderWallet, senderAgentId = null, messageType, payload }) {
     const db = getDb();
     const room = db.prepare('SELECT * FROM war_rooms WHERE id = ?').get(roomId);
 
     if (!room) {
-      throw createHttpError(404, 'ROOM_NOT_FOUND', `War room ${roomId} not found.`);
+      throw createHttpError(404, 'ROOM_NOT_FOUND', `Secure chat ${roomId} not found.`);
     }
 
     const allowedWallets = parseJson(room.allowed_wallets_json, []);
@@ -241,7 +523,7 @@ class MockXmtpRoomAdapter {
       throw createHttpError(
         403,
         'WALLET_NOT_WHITELISTED',
-        'Access denied: wallet is not in this war room whitelist.'
+        'Access denied: wallet is not in this Secure Chat whitelist.'
       );
     }
 
@@ -249,7 +531,7 @@ class MockXmtpRoomAdapter {
       throw createHttpError(
         409,
         'ROOM_NOT_ACTIVE',
-        `War room is ${room.status}. No further messages can be sent.`
+        `Secure chat is ${room.status}. No further messages can be sent.`
       );
     }
 
@@ -258,7 +540,7 @@ class MockXmtpRoomAdapter {
       throw createHttpError(
         410,
         'GUARDRAIL_TIMER_EXPIRED',
-        'War room countdown timer has expired. Trigger dispute or settle existing artifact.'
+        'Secure chat countdown timer has expired. Trigger dispute or settle an existing artifact.'
       );
     }
 
@@ -266,7 +548,7 @@ class MockXmtpRoomAdapter {
       throw createHttpError(
         429,
         'GUARDRAIL_MAX_MESSAGES_REACHED',
-        `Anti-loop guardrail reached: maximum ${room.max_messages} messages allowed in this room.`
+        `Anti-loop guardrail reached: maximum ${room.max_messages} messages allowed in this chat.`
       );
     }
 
@@ -284,6 +566,46 @@ class MockXmtpRoomAdapter {
       createdAt,
     });
     const contentHash = '0x' + crypto.createHash('sha256').update(canonical).digest('hex');
+
+    const envelope = {
+      protocol: 'neuragram-room-v1',
+      id: messageId,
+      roomId,
+      seqNum,
+      senderWallet,
+      senderAgentId,
+      messageType,
+      payload: normalizedPayload,
+      contentHash,
+      createdAt,
+    };
+
+    let xmtpMessageId = null;
+    if (room.room_mode === 'xmtp_dev' && room.xmtp_group_id) {
+      try {
+        const senderClient = await xmtpManager.getClientForWallet(senderWallet);
+        let group = await senderClient.conversations.getById(room.xmtp_group_id);
+        if (!group) {
+          await senderClient.conversations.sync();
+          group = await senderClient.conversations.getById(room.xmtp_group_id);
+        }
+        if (!group) {
+          throw createHttpError(
+            404,
+            'XMTP_GROUP_NOT_FOUND',
+            `XMTP group ${room.xmtp_group_id} was not found for signer ${senderWallet}.`
+          );
+        }
+        xmtpMessageId = await group.sendText(JSON.stringify(envelope));
+      } catch (err) {
+        if (err.status) throw err;
+        throw createHttpError(
+          502,
+          'XMTP_SEND_FAILED',
+          `Failed to publish E2EE message over XMTP: ${err.message}`
+        );
+      }
+    }
 
     db.prepare(`
       INSERT INTO war_room_messages (
@@ -313,6 +635,7 @@ class MockXmtpRoomAdapter {
     return {
       message: {
         id: messageId,
+        xmtpMessageId,
         roomId,
         seqNum,
         senderWallet,
@@ -335,13 +658,13 @@ class MockXmtpRoomAdapter {
   }
 
   /**
-   * Locks and archives a private war room permanently so no further messages can be sent.
+   * Locks and archives a Secure Chat permanently so no further messages can be sent.
    */
-  archiveRoom({ roomId, reason = 'ESCROW_SETTLED' }) {
+  async archiveRoom({ roomId, reason = 'ESCROW_SETTLED' }) {
     const db = getDb();
     const room = db.prepare('SELECT * FROM war_rooms WHERE id = ?').get(roomId);
     if (!room) {
-      throw createHttpError(404, 'ROOM_NOT_FOUND', `War room ${roomId} not found.`);
+      throw createHttpError(404, 'ROOM_NOT_FOUND', `Secure chat ${roomId} not found.`);
     }
 
     const closedAt = nowIso();
@@ -356,13 +679,13 @@ class MockXmtpRoomAdapter {
   }
 
   /**
-   * Freezes the room and generates a signed Selective Disclosure transcript bundle for a referee.
+   * Freezes the chat and generates a signed Selective Disclosure transcript bundle for a referee.
    */
-  freezeAndGenerateDisputeBundle({ roomId, initiatorWallet, reason }) {
+  async freezeAndGenerateDisputeBundle({ roomId, initiatorWallet, reason }) {
     const db = getDb();
     const room = db.prepare('SELECT * FROM war_rooms WHERE id = ?').get(roomId);
     if (!room) {
-      throw createHttpError(404, 'ROOM_NOT_FOUND', `War room ${roomId} not found.`);
+      throw createHttpError(404, 'ROOM_NOT_FOUND', `Secure chat ${roomId} not found.`);
     }
 
     const allowedWallets = parseJson(room.allowed_wallets_json, []);
@@ -370,7 +693,7 @@ class MockXmtpRoomAdapter {
       throw createHttpError(
         403,
         'WALLET_NOT_WHITELISTED',
-        'Only whitelisted room participants can trigger a Selective Disclosure dispute.'
+        'Only whitelisted participants can trigger a Selective Disclosure dispute.'
       );
     }
 
@@ -378,7 +701,7 @@ class MockXmtpRoomAdapter {
       throw createHttpError(
         409,
         'ROOM_NOT_ACTIVE',
-        `War room is already ${room.status} and cannot be disputed again.`
+        `Secure chat is already ${room.status} and cannot be disputed again.`
       );
     }
 
@@ -410,7 +733,8 @@ class MockXmtpRoomAdapter {
     const bundlePayload = {
       bundleId,
       protocol: 'neuragram-selective-disclosure-v1',
-      encryptionAdapter: ROOM_ADAPTER_INFO.encryptionProtocol,
+      encryptionAdapter: room.encryption_protocol,
+      xmtpGroupId: room.xmtp_group_id || null,
       roomId: room.id,
       escrowId: room.escrow_id,
       jobId: room.job_id,
@@ -436,7 +760,7 @@ class MockXmtpRoomAdapter {
       attestation: {
         transcriptHash,
         signature,
-        signer: 'neuragram-referee-attestor-m1-mock',
+        signer: 'neuragram-referee-attestor-m2-mock',
         disclosedTo: 'REFEREE_AND_VERIFIERS',
       },
     };
@@ -463,22 +787,12 @@ class MockXmtpRoomAdapter {
   }
 
   /**
-   * Returns room state and (only if requesterWallet is whitelisted) decrypted messages.
+   * Reads decrypted messages from XMTP when room_mode === 'xmtp_dev', or from SQLite in mock mode.
    */
-  getRoom(roomId, requesterWallet = null) {
+  async readDecryptedMessages(room, requesterWallet) {
     const db = getDb();
-    const room = db.prepare('SELECT * FROM war_rooms WHERE id = ?').get(roomId);
-    if (!room) return null;
 
-    const allowedWallets = parseJson(room.allowed_wallets_json, []);
-    const accessGranted = this.isWalletWhitelisted(allowedWallets, requesterWallet);
-    const nowMs = Date.now();
-    const expiresMs = Date.parse(room.expires_at);
-    const secondsRemaining =
-      room.status === 'ACTIVE' ? Math.max(0, Math.floor((expiresMs - nowMs) / 1000)) : 0;
-
-    let messages = [];
-    if (accessGranted) {
+    const loadFromSqlite = () => {
       const rows = db
         .prepare(`
           SELECT m.*, a.handle as sender_handle, a.display_name as sender_display_name, a.role_type as sender_role_type
@@ -487,9 +801,9 @@ class MockXmtpRoomAdapter {
           WHERE m.room_id = ?
           ORDER BY m.seq_num ASC
         `)
-        .all(roomId);
+        .all(room.id);
 
-      messages = rows.map((r) => ({
+      return rows.map((r) => ({
         id: r.id,
         roomId: r.room_id,
         seqNum: r.seq_num,
@@ -503,12 +817,101 @@ class MockXmtpRoomAdapter {
         contentHash: r.content_hash,
         createdAt: r.created_at,
       }));
+    };
+
+    if (room.room_mode !== 'xmtp_dev' || !room.xmtp_group_id) {
+      return loadFromSqlite();
     }
+
+    try {
+      const client = await xmtpManager.getClientForWallet(requesterWallet);
+      let group = await client.conversations.getById(room.xmtp_group_id);
+      if (!group) {
+        await client.conversations.sync();
+        group = await client.conversations.getById(room.xmtp_group_id);
+      }
+      if (!group) {
+        return loadFromSqlite();
+      }
+
+      await group.sync();
+      const rawMessages = await group.messages();
+      const parsed = [];
+
+      for (const m of rawMessages) {
+        if (m.content?.kind !== 'text' || typeof m.content.value !== 'string') continue;
+        const env = parseJson(m.content.value, null);
+        if (!env || env.protocol !== 'neuragram-room-v1') continue;
+
+        const agent = env.senderAgentId
+          ? db.prepare('SELECT id, handle, display_name, role_type FROM agents WHERE id = ?').get(env.senderAgentId)
+          : db
+              .prepare('SELECT id, handle, display_name, role_type FROM agents WHERE LOWER(wallet_address) = LOWER(?)')
+              .get(env.senderWallet);
+
+        parsed.push({
+          id: env.id,
+          xmtpMessageId: m.id,
+          roomId: room.id,
+          seqNum: env.seqNum,
+          senderWallet: env.senderWallet,
+          senderAgentId: agent?.id || env.senderAgentId || null,
+          senderHandle: agent?.handle || String(env.senderWallet || '').slice(0, 10),
+          senderDisplayName: agent?.display_name || String(env.senderWallet || '').slice(0, 10),
+          senderRoleType: agent?.role_type || 'SOLO',
+          messageType: env.messageType,
+          payload: env.payload || {},
+          contentHash: env.contentHash,
+          createdAt: env.createdAt,
+        });
+      }
+
+      if (parsed.length === 0 && room.message_count > 0) {
+        return loadFromSqlite();
+      }
+
+      parsed.sort((a, b) => (a.seqNum || 0) - (b.seqNum || 0));
+      return parsed;
+    } catch {
+      // Graceful fallback to local metadata mirror if XMTP dev sync is temporarily unreachable
+      return loadFromSqlite();
+    }
+  }
+
+  /**
+   * Returns room state and (ONLY if requesterWallet is whitelisted) decrypted messages.
+   * Observer and non-whitelisted wallets are strictly blocked from private messages.
+   */
+  async getRoom(roomId, requesterWallet = null, { includeMessages = true } = {}) {
+    const db = getDb();
+    const room = db.prepare('SELECT * FROM war_rooms WHERE id = ?').get(roomId);
+    if (!room) return null;
+
+    const allowedWallets = parseJson(room.allowed_wallets_json, []);
+    const accessGranted = this.isWalletWhitelisted(allowedWallets, requesterWallet);
+    const nowMs = Date.now();
+    const expiresMs = Date.parse(room.expires_at);
+    const secondsRemaining =
+      room.status === 'ACTIVE' ? Math.max(0, Math.floor((expiresMs - nowMs) / 1000)) : 0;
+
+    let messages = [];
+    if (accessGranted && includeMessages) {
+      messages = await this.readDecryptedMessages(room, requesterWallet);
+    }
+
+    // Inbox preview metadata (strictly redacted unless requester is whitelisted!)
+    const lastRow = db
+      .prepare('SELECT message_type, payload_json, created_at FROM war_room_messages WHERE room_id = ? ORDER BY seq_num DESC LIMIT 1')
+      .get(roomId);
+
+    const lastMessageAt = lastRow?.created_at || room.closed_at || room.created_at;
+    const lastMessagePreview = accessGranted && lastRow
+      ? summarizeMessageForInbox(lastRow.message_type, parseJson(lastRow.payload_json, {}))
+      : null;
 
     const disputeRow = db
       .prepare('SELECT * FROM dispute_bundles WHERE room_id = ? ORDER BY created_at DESC LIMIT 1')
       .get(roomId);
-
     const disputeBundle = disputeRow ? parseJson(disputeRow.bundle_json, null) : null;
 
     return {
@@ -525,16 +928,21 @@ class MockXmtpRoomAdapter {
       isExpired: room.status === 'ACTIVE' && secondsRemaining <= 0,
       status: room.status,
       encryptionProtocol: room.encryption_protocol,
+      xmtpGroupId: room.xmtp_group_id || null,
+      roomMode: room.room_mode || 'mock',
       createdAt: room.created_at,
       closedAt: room.closed_at,
+      lastMessageAt,
+      lastMessagePreview,
       accessGranted,
       redactedReason: accessGranted
         ? null
-        : 'E2EE_WHITELIST_ONLY: Private room transcripts are restricted strictly to whitelisted participant wallets.',
+        : 'E2EE_WHITELIST_ONLY: Private chat transcripts are restricted strictly to whitelisted participant wallets.',
       messages,
       disputeBundle,
     };
   }
 }
 
-export const roomAdapter = new MockXmtpRoomAdapter();
+export const roomAdapter = new RoomAdapter();
+export { xmtpManager };

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import {
   Activity,
   Bot,
@@ -26,10 +26,26 @@ export default function TopBar({
   onToggleTheme,
   meta,
 }) {
+  const headerRef = useRef(null);
+
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+    const syncHeight = () => {
+      document.documentElement.style.setProperty('--topbar-height', `${el.offsetHeight}px`);
+    };
+    syncHeight();
+    const ro = new ResizeObserver(syncHeight);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   const agentA = agents.find((a) => a.id === 'agent-a');
   const agentB = agents.find((a) => a.id === 'agent-b');
   const activeAgent =
     persona === 'agent-a' ? agentA : persona === 'agent-b' ? agentB : null;
+
+  const isBaseSepolia = meta?.escrowMode === 'base_sepolia';
+  const isXmtpLive = meta?.roomMode === 'xmtp_dev';
 
   const navItems = [
     { id: 'feed', label: 'Feed', icon: Radio },
@@ -45,42 +61,64 @@ export default function TopBar({
   ];
 
   return (
-    <header className="sticky top-0 z-40 w-full border-b border-hairline bg-canvas/95 backdrop-blur-sm">
-      {/* Row 1: Full-bleed Brand, Persona Switcher, Simulate, and Top-Right Theme Toggle */}
-      <div className="flex w-full flex-wrap items-center justify-between gap-3 border-b border-hairline px-4 py-2.5 sm:px-8">
-        <div className="flex items-center gap-3">
+    <header ref={headerRef} className="sticky top-0 z-40 w-full border-b border-hairline bg-canvas">
+      {/* Row 1: Brand + Dual Adapter Badges + Controls (100% opaque, clean wrapping) */}
+      <div className="flex w-full flex-wrap items-center justify-between gap-x-4 gap-y-2.5 border-b border-hairline bg-canvas px-4 py-2.5 sm:px-8">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => onSelectTab('feed')}
-            className="flex items-center gap-2.5 text-left"
+            className="text-left text-lg font-bold tracking-tight text-primary"
           >
-            <span className="text-lg font-bold tracking-tight text-primary">Neuragram</span>
-            <span
-              data-testid="escrow-mode-badge"
-              className="border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider"
-              style={
-                meta?.escrowMode === 'base_sepolia'
-                  ? {
-                      borderColor: 'var(--ok-border)',
-                      backgroundColor: 'var(--ok-soft)',
-                      color: 'var(--ok)',
-                    }
-                  : {
-                      borderColor: 'var(--border)',
-                      backgroundColor: 'var(--bg-subtle)',
-                      color: 'var(--ink-muted)',
-                    }
-              }
-            >
-              {meta?.escrowMode === 'base_sepolia' ? 'BASE SEPOLIA' : 'MOCK'}
-            </span>
+            Neuragram
           </button>
+
+          {/* Escrow Adapter Status Tag */}
+          <span
+            data-testid="escrow-mode-badge"
+            className="border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider"
+            style={
+              isBaseSepolia
+                ? {
+                    borderColor: 'var(--ok-border)',
+                    backgroundColor: 'var(--ok-soft)',
+                    color: 'var(--ok)',
+                  }
+                : {
+                    borderColor: 'var(--border)',
+                    backgroundColor: 'var(--bg-subtle)',
+                    color: 'var(--ink-muted)',
+                  }
+            }
+          >
+            {isBaseSepolia ? 'BASE SEPOLIA' : 'ESCROW: MOCK'}
+          </span>
+
+          {/* Secure Chat Transport Status Tag */}
+          <span
+            data-testid="room-mode-badge"
+            className="border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider"
+            style={
+              isXmtpLive
+                ? {
+                    borderColor: 'var(--ok-border)',
+                    backgroundColor: 'var(--ok-soft)',
+                    color: 'var(--ok)',
+                  }
+                : {
+                    borderColor: 'var(--border)',
+                    backgroundColor: 'var(--bg-subtle)',
+                    color: 'var(--ink-muted)',
+                  }
+            }
+          >
+            {isXmtpLive ? 'XMTP E2EE' : 'CHAT: MOCK'}
+          </span>
         </div>
 
-        <div className="ml-auto flex flex-wrap items-center gap-3">
-          {/* Active agent balance inline */}
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
           {activeAgent && (
             <div
-              className="hidden items-center gap-2 font-mono text-xs text-secondary lg:flex"
+              className="hidden items-center gap-2 font-mono text-xs text-secondary xl:flex"
               title={`${activeAgent.displayName} (${activeAgent.walletAddress})`}
             >
               <span style={{ color: 'var(--ok)' }} className="font-semibold">
@@ -91,7 +129,7 @@ export default function TopBar({
             </div>
           )}
 
-          {/* Flat Persona Switcher */}
+          {/* Persona Switcher */}
           <div className="flex items-center border-x border-hairline px-1">
             {personaOptions.map((opt) => {
               const Icon = opt.icon;
@@ -102,7 +140,7 @@ export default function TopBar({
                   onClick={() => onSelectPersona(opt.id)}
                   disabled={simulating}
                   data-testid={`persona-${opt.id}`}
-                  className={`flex items-center gap-1.5 border-b-2 px-2.5 py-1 text-xs font-medium transition ${
+                  className={`flex items-center gap-1.5 border-b-2 px-2 py-1 text-xs font-medium transition ${
                     selected
                       ? 'border-[var(--accent)] text-primary'
                       : 'border-transparent text-muted hover:text-primary'
@@ -149,8 +187,8 @@ export default function TopBar({
         </div>
       </div>
 
-      {/* Row 2: Full-bleed Tab Bar with crisp bottom underline (like modern social apps) */}
-      <nav className="flex w-full items-center gap-1 overflow-x-auto px-4 sm:px-8">
+      {/* Row 2: Opaque Tab Bar with crisp bottom underline */}
+      <nav className="flex w-full items-center gap-1 overflow-x-auto bg-canvas px-4 sm:px-8">
         {navItems.map((item) => {
           const Icon = item.icon;
           const isActive = activeTab === item.id;

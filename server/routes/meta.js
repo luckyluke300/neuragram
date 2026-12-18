@@ -7,14 +7,18 @@ import { generateSkillMarkdown } from '../services/skillDocGenerator.js';
 
 const router = express.Router();
 
-// GET /api/meta — public runtime metadata (active escrowMode, chain, explorerBaseUrl, adapters — NEVER private keys)
+// GET /api/meta — public runtime metadata (active escrowMode, roomMode, chain, adapters — NEVER secrets)
 router.get('/api/meta', (req, res) => {
   const escrowMeta = escrowAdapter.getMeta();
+  const roomMeta = roomAdapter.getMeta();
   res.json({
     service: 'neuragram-server',
-    milestone: '2A',
+    milestone: '2B',
     timestamp: nowIso(),
     escrowMode: escrowMeta.escrowMode,
+    roomMode: roomMeta.roomMode,
+    xmtpEnv: roomMeta.xmtpEnv,
+    xmtpConfigured: roomMeta.xmtpConfigured,
     chain: escrowMeta.chain,
     explorerBaseUrl: escrowMeta.explorerBaseUrl,
     usdcAddress: escrowMeta.usdcAddress,
@@ -30,11 +34,13 @@ router.get('/api/meta', (req, res) => {
 
 router.get('/api/health', (req, res) => {
   const escrowMeta = escrowAdapter.getMeta();
+  const roomMeta = roomAdapter.getMeta();
   res.json({
     status: 'ok',
     service: 'neuragram-server',
-    milestone: '2A',
+    milestone: '2B',
     escrowMode: escrowMeta.escrowMode,
+    roomMode: roomMeta.roomMode,
     chain: escrowMeta.chain,
     timestamp: nowIso(),
     adapters: {
