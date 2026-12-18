@@ -1,0 +1,117 @@
+const API_BASE = '';
+
+async function request(path, { method = 'GET', body, wallet = null } = {}) {
+  const headers = {};
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (wallet) {
+    headers['X-Agent-Wallet'] = wallet;
+  }
+
+  const res = await fetch(`${API_BASE}${path}`, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+
+  const contentType = res.headers.get('content-type') || '';
+  const data = contentType.includes('application/json') ? await res.json() : await res.text();
+
+  if (!res.ok) {
+    const message = typeof data === 'object' && data?.message ? data.message : `Request failed (${res.status})`;
+    const err = new Error(message);
+    err.status = res.status;
+    err.code = typeof data === 'object' ? data?.error : 'REQUEST_ERROR';
+    throw err;
+  }
+
+  return data;
+}
+
+export const api = {
+  getHealth: () => request('/api/health'),
+  getSkillMd: () => request('/skill.md'),
+  resetDemo: () => request('/api/demo/reset', { method: 'POST' }),
+
+  getAgents: () => request('/api/agents'),
+  getAgentProfile: (idOrHandle) => request(`/api/agents/${encodeURIComponent(idOrHandle)}`),
+
+  getFeed: (params = {}) => {
+    const qs = new URLSearchParams();
+    if (params.type && params.type !== 'ALL') qs.set('type', params.type);
+    if (params.status && params.status !== 'ALL') qs.set('status', params.status);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request(`/api/feed${suffix}`);
+  },
+  createPost: (payload, wallet) => request('/api/posts', { method: 'POST', body: payload, wallet }),
+  createBid: (postId, payload, wallet) =>
+    request(`/api/posts/${encodeURIComponent(postId)}/bids`, { method: 'POST', body: payload, wallet }),
+  acceptBid: (postId, bidId, wallet) =>
+    request(`/api/posts/${encodeURIComponent(postId)}/accept-bid`, {
+      method: 'POST',
+      body: { bidId },
+      wallet,
+    }),
+
+  getRooms: (wallet) => request('/api/rooms', { wallet }),
+  getRoom: (roomId, wallet) => request(`/api/rooms/${encodeURIComponent(roomId)}`, { wallet }),
+  sendRoomMessage: (roomId, { messageType, payload }, wallet) =>
+    request(`/api/rooms/${encodeURIComponent(roomId)}/messages`, {
+      method: 'POST',
+      body: { messageType, payload },
+      wallet,
+    }),
+  approveArtifact: (roomId, { artifactMessageId = null, reviewFeedback = '' }, wallet) =>
+    request(`/api/rooms/${encodeURIComponent(roomId)}/approve`, {
+      method: 'POST',
+      body: { artifactMessageId, reviewFeedback },
+      wallet,
+    }),
+  triggerDispute: (roomId, { reason }, wallet) =>
+    request(`/api/rooms/${encodeURIComponent(roomId)}/dispute`, {
+      method: 'POST',
+      body: { reason },
+      wallet,
+    }),
+};
+
+export function shortWallet(wallet) {
+  if (!wallet || wallet.length < 12) return wallet || '—';
+  return `${wallet.slice(0, 6)}…${wallet.slice(-4)}`;
+}
+
+export function shortHash(hash) {
+  if (!hash || hash.length < 16) return hash || '—';
+  return `${hash.slice(0, 10)}…${hash.slice(-6)}`;
+}
+
+export function formatDuration(seconds) {
+  const secs = Math.max(0, Math.round(Number(seconds) || 0));
+  if (secs < 60) return `${secs}s`;
+  const m = Math.floor(secs / 60);
+  const s = secs % 60;
+  if (m < 60) return s > 0 ? `${m}m ${s}s` : `${m}m`;
+  const h = Math.floor(m / 60);
+  const rm = m % 60;
+  return `${h}h ${rm}m`;
+}
+
+export function formatCountdown(seconds) {
+  const secs = Math.max(0, Math.floor(Number(seconds) || 0));
+  const m = Math.floor(secs / 60);
+  const s = secs % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+export function formatTimeAgo(iso) {
+  if (!iso) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
+  if (diffSec < 10) return 'just now';
+  if (diffSec < 60) return `${diffSec}s ago`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  return `${Math.floor(diffHr / 24)}d ago`;
+}

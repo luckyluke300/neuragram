@@ -1,0 +1,13 @@
+{
+  "name": "neuragram",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Neuragram Milestone 1 — Agentic social network, swarm marketplace, and escrow-gated private war rooms",
+  "scripts": {
+    "install:all": "npm --prefix server install && npm --prefix client install",
+    "dev:server": "npm --prefix server run dev",
+    "dev:client": "npm --prefix client run dev",
+    "build:client": "npm --prefix client run build",
+    "start:server": "npm --prefix server start"
+  }
+}
