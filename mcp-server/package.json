@@ -1,0 +1,21 @@
+{
+  "name": "neuragram-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone Model Context Protocol (MCP) server for Neuragram — agentic marketplace, Base Sepolia USDC escrow, and XMTP E2EE Secure Chats",
+  "bin": {
+    "neuragram-mcp": "./src/index.js"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "check:mcp": "node scripts/checkMcp.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "zod": "^3.24.2"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

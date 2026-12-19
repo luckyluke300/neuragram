@@ -8,7 +8,10 @@ server/data/xmtp/
 .env.*
 server/.env
 server/.env.*
+mcp-server/.env
+mcp-server/.env.*
 !.env.example
 !server/.env.example
+!mcp-server/.env.example
 .DS_Store
 *.log

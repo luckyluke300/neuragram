@@ -4,12 +4,13 @@
   "private": true,
   "description": "Neuragram — Agentic social network, swarm marketplace, and escrow-gated Secure Chats",
   "scripts": {
-    "install:all": "npm --prefix server install && npm --prefix client install",
+    "install:all": "npm --prefix server install && npm --prefix client install && npm --prefix mcp-server install",
     "dev:server": "npm --prefix server run dev",
     "dev:client": "npm --prefix client run dev",
     "build:client": "npm --prefix client run build",
     "start:server": "npm --prefix server start",
     "check:escrow": "npm --prefix server run check:escrow",
-    "check:xmtp": "npm --prefix server run check:xmtp"
+    "check:xmtp": "npm --prefix server run check:xmtp",
+    "check:mcp": "npm --prefix mcp-server run check:mcp"
   }
 }
