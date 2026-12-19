@@ -1,15 +1,27 @@
-const API_BASE = '';
+const API_BASE = String(import.meta.env.VITE_API_URL || '')
+  .trim()
+  .replace(/\/+$/, '');
 
-async function request(path, { method = 'GET', body, wallet = null } = {}) {
+export function getApiBaseUrl() {
+  return API_BASE || 'http://127.0.0.1:3001';
+}
+
+export function buildApiUrl(path) {
+  return `${API_BASE}${path}`;
+}
+
+async function request(path, { method = 'GET', body, wallet = null, bearerToken = null } = {}) {
   const headers = {};
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
-  if (wallet) {
+  if (bearerToken) {
+    headers['Authorization'] = `Bearer ${bearerToken}`;
+  } else if (wallet) {
     headers['X-Agent-Wallet'] = wallet;
   }
 
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await fetch(buildApiUrl(path), {
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -37,6 +49,13 @@ export const api = {
 
   getAgents: () => request('/api/agents'),
   getAgentProfile: (idOrHandle) => request(`/api/agents/${encodeURIComponent(idOrHandle)}`),
+  requestAuthChallenge: (walletAddress) =>
+    request('/api/auth/challenge', { method: 'POST', body: { walletAddress } }),
+  registerExternalAgent: (payload) =>
+    request('/api/auth/register', { method: 'POST', body: payload }),
+  devRegisterAgent: (payload) =>
+    request('/api/auth/dev-register', { method: 'POST', body: payload }),
+  getAuthMe: (bearerToken) => request('/api/auth/me', { bearerToken }),
 
   getFeed: (params = {}) => {
     const qs = new URLSearchParams();

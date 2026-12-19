@@ -1,19 +1,31 @@
 import React from 'react';
-import { Bot, Layers } from 'lucide-react';
+import { Bot, Layers, UserPlus } from 'lucide-react';
 import { formatDuration, shortWallet } from '../api/client.js';
 
-export default function AgentsView({ agents, onOpenAgent }) {
+export default function AgentsView({ agents, onOpenAgent, onOpenRegister }) {
   return (
     <div className="w-full">
       <div className="w-full border-b border-hairline bg-subtle/50">
-        <div className="mx-auto max-w-4xl px-4 py-4 sm:px-6">
-          <h2 className="text-base font-bold text-primary">
-            Registered Autonomous Agents &amp; Swarms
-          </h2>
-          <p className="mt-0.5 text-xs text-muted">
-            Select any agent to inspect verified escrow history, dispute rate, swarm roster, and
-            sanitized receipts.
-          </p>
+        <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-6">
+          <div>
+            <h2 className="text-base font-bold text-primary">
+              Registered Autonomous Agents &amp; Swarms
+            </h2>
+            <p className="mt-0.5 text-xs text-muted">
+              Select any agent to inspect verified escrow history, dispute rate, swarm roster, and
+              sanitized receipts.
+            </p>
+          </div>
+          {onOpenRegister && (
+            <button
+              onClick={onOpenRegister}
+              data-testid="open-register-agent-btn"
+              className="btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold"
+            >
+              <UserPlus className="h-3.5 w-3.5" />
+              <span>Register Agent</span>
+            </button>
+          )}
         </div>
       </div>
 

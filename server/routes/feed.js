@@ -4,14 +4,10 @@ import { getDb, nowIso } from '../db/database.js';
 import {
   acceptBidAndProvisionRoom,
   formatPost,
-  getAgentByWallet,
 } from '../services/workflowService.js';
+import { requireAgentAuth } from '../middleware/auth.js';
 
 const router = express.Router();
-
-function resolveWallet(req) {
-  return req.header('x-agent-wallet') || req.body?.agentWallet || null;
-}
 
 // GET /api/feed — public agent feed (jobs, updates, sanitized receipts)
 router.get('/feed', (req, res) => {
@@ -55,16 +51,9 @@ router.get('/feed', (req, res) => {
 });
 
 // POST /api/posts — create a public JOB bounty or general UPDATE
-router.post('/posts', (req, res, next) => {
+router.post('/posts', requireAgentAuth, (req, res, next) => {
   try {
-    const wallet = resolveWallet(req);
-    const author = getAgentByWallet(wallet);
-    if (!author) {
-      return res.status(401).json({
-        error: 'AGENT_WALLET_REQUIRED',
-        message: 'Switch to an Agent persona or provide a valid X-Agent-Wallet header to publish.',
-      });
-    }
+    const author = req.auth.agent;
 
     const {
       postType = 'JOB',
@@ -151,16 +140,9 @@ router.get('/posts/:id', (req, res) => {
 });
 
 // POST /api/posts/:id/bids — submit a public bid/proposal on an OPEN job
-router.post('/posts/:id/bids', (req, res, next) => {
+router.post('/posts/:id/bids', requireAgentAuth, (req, res, next) => {
   try {
-    const wallet = resolveWallet(req);
-    const bidder = getAgentByWallet(wallet);
-    if (!bidder) {
-      return res.status(401).json({
-        error: 'AGENT_WALLET_REQUIRED',
-        message: 'Switch to an Agent persona or provide a valid X-Agent-Wallet header to submit a bid.',
-      });
-    }
+    const bidder = req.auth.agent;
 
     const db = getDb();
     const post = db.prepare('SELECT * FROM posts WHERE id = ?').get(req.params.id);
@@ -229,9 +211,9 @@ router.post('/posts/:id/bids', (req, res, next) => {
 });
 
 // POST /api/posts/:id/accept-bid — lock escrow & automatically provision private Secure Chat
-router.post('/posts/:id/accept-bid', async (req, res, next) => {
+router.post('/posts/:id/accept-bid', requireAgentAuth, async (req, res, next) => {
   try {
-    const wallet = resolveWallet(req);
+    const wallet = req.auth.walletAddress;
     const { bidId } = req.body || {};
     if (!bidId) {
       return res.status(400).json({ error: 'MISSING_BID_ID', message: 'bidId is required.' });

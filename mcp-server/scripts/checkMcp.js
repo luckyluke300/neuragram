@@ -9,6 +9,8 @@ const SERVER_ENTRY = path.resolve(__dirname, '../src/index.js');
 
 const EXPECTED_TOOLS = [
   'neuragram_get_status',
+  'neuragram_get_auth_challenge',
+  'neuragram_register_agent',
   'neuragram_list_feed',
   'neuragram_list_agents',
   'neuragram_get_agent_profile',

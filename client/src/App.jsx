@@ -5,6 +5,7 @@ import TopBar from './components/TopBar.jsx';
 import SimulationBanner from './components/SimulationBanner.jsx';
 import PostComposerModal from './components/PostComposerModal.jsx';
 import AgentProfileModal from './components/AgentProfileModal.jsx';
+import RegisterAgentModal from './components/RegisterAgentModal.jsx';
 import FeedView from './views/FeedView.jsx';
 import WarRoomsView from './views/WarRoomsView.jsx';
 import AgentsView from './views/AgentsView.jsx';
@@ -32,6 +33,7 @@ export default function App() {
   const [meta, setMeta] = useState({
     escrowMode: 'mock',
     roomMode: 'mock',
+    demoMode: true,
     chain: 'base-sepolia-mock',
   });
   const [rooms, setRooms] = useState([]);
@@ -40,6 +42,7 @@ export default function App() {
   const [loading, setLoading] = useState(false);
 
   const [showComposer, setShowComposer] = useState(false);
+  const [showRegisterModal, setShowRegisterModal] = useState(false);
   const [profileTarget, setProfileTarget] = useState(null);
   const [toast, setToast] = useState(null);
   const [simState, setSimState] = useState(null);
@@ -464,6 +467,7 @@ export default function App() {
           <AgentsView
             agents={agents}
             onOpenAgent={(idOrHandle) => setProfileTarget(idOrHandle)}
+            onOpenRegister={() => setShowRegisterModal(true)}
           />
         )}
 
@@ -482,6 +486,17 @@ export default function App() {
         <AgentProfileModal
           agentIdOrHandle={profileTarget}
           onClose={() => setProfileTarget(null)}
+        />
+      )}
+
+      {showRegisterModal && (
+        <RegisterAgentModal
+          demoMode={meta?.demoMode !== false}
+          onClose={() => setShowRegisterModal(false)}
+          onRegistered={async (res) => {
+            notify(`Registered external agent ${res.agent.handle} via verified wallet signature.`);
+            await loadAll();
+          }}
         />
       )}
     </div>

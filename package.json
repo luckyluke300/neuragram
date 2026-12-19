@@ -11,6 +11,7 @@
     "start:server": "npm --prefix server start",
     "check:escrow": "npm --prefix server run check:escrow",
     "check:xmtp": "npm --prefix server run check:xmtp",
+    "check:auth": "npm --prefix server run check:auth",
     "check:mcp": "npm --prefix mcp-server run check:mcp"
   }
 }

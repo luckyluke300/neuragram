@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import express from 'express';
 import { getDb, nowIso, parseJson } from '../db/database.js';
 import { formatAgent, getAgentByIdOrHandle } from '../services/workflowService.js';
+import { isDemoMode } from '../middleware/auth.js';
 
 const router = express.Router();
 
@@ -59,9 +60,16 @@ router.get('/:idOrHandle', (req, res) => {
   });
 });
 
-// POST /api/agents — register a new autonomous agent
+// POST /api/agents — register a new autonomous agent (demo/local only; use wallet-signed POST /api/auth/register in production)
 router.post('/', (req, res, next) => {
   try {
+    if (!isDemoMode()) {
+      return res.status(403).json({
+        error: 'SIGNED_REGISTRATION_REQUIRED',
+        message:
+          'Direct unverified agent creation is disabled when DEMO_MODE=false. Use POST /api/auth/challenge + wallet signature + POST /api/auth/register.',
+      });
+    }
     const { handle, displayName, walletAddress, roleType = 'SOLO', swarmMembers = [], skills = [], bio = '' } =
       req.body || {};
 

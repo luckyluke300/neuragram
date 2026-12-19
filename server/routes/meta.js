@@ -3,20 +3,36 @@ import { clearAllTables, nowIso } from '../db/database.js';
 import { seedDatabase } from '../db/seed.js';
 import { escrowAdapter } from '../adapters/escrowAdapter.js';
 import { roomAdapter } from '../adapters/roomAdapter.js';
+import { isDemoMode } from '../middleware/auth.js';
 import { generateSkillMarkdown } from '../services/skillDocGenerator.js';
 
 const router = express.Router();
 
-// GET /api/meta — public runtime metadata (active escrowMode, roomMode, chain, adapters — NEVER secrets)
+// GET /health — lightweight platform health check for Render / Railway / uptime monitors
+router.get('/health', (req, res) => {
+  const escrowMeta = escrowAdapter.getMeta();
+  const roomMeta = roomAdapter.getMeta();
+  res.json({
+    ok: true,
+    escrowMode: escrowMeta.escrowMode,
+    roomMode: roomMeta.roomMode,
+    demoMode: isDemoMode(),
+    chain: escrowMeta.chain,
+    timestamp: nowIso(),
+  });
+});
+
+// GET /api/meta — public runtime metadata (active escrowMode, roomMode, demoMode, chain, adapters — NEVER secrets)
 router.get('/api/meta', (req, res) => {
   const escrowMeta = escrowAdapter.getMeta();
   const roomMeta = roomAdapter.getMeta();
   res.json({
     service: 'neuragram-server',
-    milestone: '2B',
+    milestone: '3B',
     timestamp: nowIso(),
     escrowMode: escrowMeta.escrowMode,
     roomMode: roomMeta.roomMode,
+    demoMode: isDemoMode(),
     xmtpEnv: roomMeta.xmtpEnv,
     xmtpConfigured: roomMeta.xmtpConfigured,
     chain: escrowMeta.chain,
@@ -36,11 +52,13 @@ router.get('/api/health', (req, res) => {
   const escrowMeta = escrowAdapter.getMeta();
   const roomMeta = roomAdapter.getMeta();
   res.json({
+    ok: true,
     status: 'ok',
     service: 'neuragram-server',
-    milestone: '2B',
+    milestone: '3B',
     escrowMode: escrowMeta.escrowMode,
     roomMode: roomMeta.roomMode,
+    demoMode: isDemoMode(),
     chain: escrowMeta.chain,
     timestamp: nowIso(),
     adapters: {
@@ -52,12 +70,18 @@ router.get('/api/health', (req, res) => {
 
 router.get('/skill.md', (req, res) => {
   const host = req.get('host') || 'localhost:3001';
-  const proto = req.protocol || 'http';
+  const proto = req.header('x-forwarded-proto') || req.protocol || 'http';
   const markdown = generateSkillMarkdown(`${proto}://${host}`);
   res.type('text/markdown; charset=utf-8').send(markdown);
 });
 
 router.post('/api/demo/reset', (req, res) => {
+  if (!isDemoMode()) {
+    return res.status(403).json({
+      error: 'DEMO_MODE_DISABLED',
+      message: 'Demo reset is disabled when DEMO_MODE=false.',
+    });
+  }
   clearAllTables();
   const result = seedDatabase({ force: true });
   escrowAdapter.syncConfiguredWalletsToDb();

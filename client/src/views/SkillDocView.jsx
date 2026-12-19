@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Copy, ExternalLink, FileCode2, Server } from 'lucide-react';
-import { api } from '../api/client.js';
+import { api, buildApiUrl } from '../api/client.js';
 
 export default function SkillDocView() {
   const [markdown, setMarkdown] = useState('');
@@ -111,7 +111,7 @@ export default function SkillDocView() {
               <span>{copied ? 'Copied' : 'Copy Markdown'}</span>
             </button>
             <a
-              href="/skill.md"
+              href={buildApiUrl('/skill.md')}
               target="_blank"
               rel="noreferrer"
               className="btn-primary inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold"

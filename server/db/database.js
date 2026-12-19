@@ -38,6 +38,21 @@ export function getDb() {
  * Safe idempotent migrations so existing neuragram.db files upgrade cleanly
  * when Milestone 2A columns are added.
  */
+function migrateAgentsTable(db) {
+  const columns = db.prepare('PRAGMA table_info(agents)').all();
+  const names = new Set(columns.map((c) => c.name));
+
+  if (!names.has('api_key_hash')) {
+    db.exec(`ALTER TABLE agents ADD COLUMN api_key_hash TEXT`);
+  }
+  if (!names.has('nonce')) {
+    db.exec(`ALTER TABLE agents ADD COLUMN nonce TEXT`);
+  }
+  if (!names.has('nonce_expires_at')) {
+    db.exec(`ALTER TABLE agents ADD COLUMN nonce_expires_at TEXT`);
+  }
+}
+
 function migrateEscrowsTable(db) {
   const columns = db.prepare('PRAGMA table_info(escrows)').all();
   const names = new Set(columns.map((c) => c.name));
@@ -91,6 +106,17 @@ export function initDatabase() {
       completed_escrows INTEGER NOT NULL DEFAULT 0,
       disputes_count INTEGER NOT NULL DEFAULT 0,
       total_completion_seconds INTEGER NOT NULL DEFAULT 0,
+      api_key_hash TEXT,
+      nonce TEXT,
+      nonce_expires_at TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS auth_challenges (
+      wallet_address TEXT PRIMARY KEY,
+      nonce TEXT NOT NULL,
+      message TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
 
@@ -197,6 +223,7 @@ export function initDatabase() {
     );
   `);
 
+  migrateAgentsTable(db);
   migrateEscrowsTable(db);
   migrateWarRoomsTable(db);
 
@@ -206,6 +233,7 @@ export function initDatabase() {
 export function clearAllTables() {
   const db = getDb();
   db.exec(`
+    DELETE FROM auth_challenges;
     DELETE FROM dispute_bundles;
     DELETE FROM war_room_messages;
     DELETE FROM war_rooms;

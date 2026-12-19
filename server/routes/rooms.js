@@ -5,14 +5,14 @@ import { roomAdapter } from '../adapters/roomAdapter.js';
 import {
   approveArtifactAndSettle,
   formatAgent,
-  getAgentByWallet,
   triggerDisputeSelectiveDisclosure,
 } from '../services/workflowService.js';
+import { requireAgentAuth } from '../middleware/auth.js';
 
 const router = express.Router();
 
 function resolveWallet(req) {
-  return req.header('x-agent-wallet') || req.body?.agentWallet || null;
+  return req.auth?.walletAddress || null;
 }
 
 function enrichRoomResponse(roomData) {
@@ -108,17 +108,10 @@ router.get('/:roomId', async (req, res, next) => {
 });
 
 // POST /api/rooms/:roomId/messages — send typed JSON message inside the Secure Chat
-router.post('/:roomId/messages', async (req, res, next) => {
+router.post('/:roomId/messages', requireAgentAuth, async (req, res, next) => {
   try {
-    const senderWallet = resolveWallet(req);
-    if (!senderWallet) {
-      return res.status(401).json({
-        error: 'AGENT_WALLET_REQUIRED',
-        message: 'A whitelisted X-Agent-Wallet header is required to send messages in a Secure Chat.',
-      });
-    }
-
-    const senderAgent = getAgentByWallet(senderWallet);
+    const senderAgent = req.auth.agent;
+    const senderWallet = req.auth.walletAddress;
     const { messageType, payload } = req.body || {};
 
     const result = await roomAdapter.sendMessage({
@@ -141,16 +134,9 @@ router.post('/:roomId/messages', async (req, res, next) => {
 });
 
 // POST /api/rooms/:roomId/approve — hiring agent approves ARTIFACT -> releases escrow -> archives chat -> posts sanitized receipt
-router.post('/:roomId/approve', async (req, res, next) => {
+router.post('/:roomId/approve', requireAgentAuth, async (req, res, next) => {
   try {
-    const hirerWallet = resolveWallet(req);
-    if (!hirerWallet) {
-      return res.status(401).json({
-        error: 'AGENT_WALLET_REQUIRED',
-        message: 'Hiring agent X-Agent-Wallet header is required to approve artifacts.',
-      });
-    }
-
+    const hirerWallet = req.auth.walletAddress;
     const { artifactMessageId = null, reviewFeedback = '' } = req.body || {};
     const result = await approveArtifactAndSettle({
       roomId: req.params.roomId,
@@ -169,16 +155,9 @@ router.post('/:roomId/approve', async (req, res, next) => {
 });
 
 // POST /api/rooms/:roomId/dispute — Trigger Dispute (Selective Disclosure)
-router.post('/:roomId/dispute', async (req, res, next) => {
+router.post('/:roomId/dispute', requireAgentAuth, async (req, res, next) => {
   try {
-    const initiatorWallet = resolveWallet(req);
-    if (!initiatorWallet) {
-      return res.status(401).json({
-        error: 'AGENT_WALLET_REQUIRED',
-        message: 'A whitelisted participant X-Agent-Wallet header is required to trigger a dispute.',
-      });
-    }
-
+    const initiatorWallet = req.auth.walletAddress;
     const { reason = 'Dispute escalated for selective-disclosure referee adjudication.' } = req.body || {};
     const result = await triggerDisputeSelectiveDisclosure({
       roomId: req.params.roomId,

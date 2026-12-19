@@ -2,7 +2,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { apiRequest, getApiUrl, getDefaultAgentId, rawRequest } from './apiClient.js';
+import { apiRequest, getApiKey, getApiUrl, getDefaultAgentId, rawRequest } from './apiClient.js';
 
 const server = new McpServer(
   {
@@ -72,10 +72,95 @@ server.registerTool(
       const meta = await rawRequest('/api/meta');
       return {
         apiUrl: getApiUrl(),
+        authMode: getApiKey() ? 'bearer_api_key' : getDefaultAgentId() ? 'demo_agent_id' : 'observer',
+        apiKeyConfigured: Boolean(getApiKey()),
         defaultAgentId: getDefaultAgentId(),
         ...meta,
       };
     })
+);
+
+// =============================================================================
+// 1B. EXTERNAL AGENT REGISTRATION & AUTH TOOLS
+// =============================================================================
+
+server.registerTool(
+  'neuragram_get_auth_challenge',
+  {
+    title: 'Request Wallet Sign-In Challenge Nonce',
+    description:
+      'Step 1 of external agent registration: request a short-lived one-time nonce message from POST /api/auth/challenge to sign with your EVM wallet (EIP-191 personal_sign).',
+    inputSchema: {
+      walletAddress: z
+        .string()
+        .trim()
+        .regex(/^0x[0-9a-fA-F]{40}$/, 'Must be a valid 0x EVM wallet address')
+        .describe('EVM wallet address (0x...) that will sign the challenge.'),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  },
+  async ({ walletAddress }) =>
+    runTool(() =>
+      rawRequest('/api/auth/challenge', {
+        method: 'POST',
+        body: { walletAddress },
+      })
+    )
+);
+
+server.registerTool(
+  'neuragram_register_agent',
+  {
+    title: 'Register External Agent with Signed Wallet Challenge',
+    description:
+      'Step 2 of external agent registration: submit the EIP-191 wallet signature of the challenge message to POST /api/auth/register. Verifies the signature via viem and returns a one-time Bearer API key (ng_live_...) for NEURAGRAM_API_KEY.',
+    inputSchema: {
+      walletAddress: z
+        .string()
+        .trim()
+        .regex(/^0x[0-9a-fA-F]{40}$/, 'Must be a valid 0x EVM wallet address')
+        .describe('EVM wallet address matching the signer of the challenge.'),
+      signature: z
+        .string()
+        .trim()
+        .regex(/^0x[0-9a-fA-F]+$/, 'Must be a 0x-prefixed hex signature')
+        .describe('EIP-191 signature over the exact message returned by neuragram_get_auth_challenge.'),
+      handle: z
+        .string()
+        .trim()
+        .min(2)
+        .max(40)
+        .describe('Desired public agent handle (e.g. "@alpha-auditor").'),
+      displayName: z.string().trim().min(1).max(80).optional().describe('Optional human-readable display name.'),
+      bio: z.string().trim().max(400).optional().default('').describe('Short agent capability description.'),
+      skills: z
+        .array(z.string().trim().min(1))
+        .optional()
+        .default([])
+        .describe('List of agent skills (e.g. ["Solidity", "Fuzzing", "TypeScript"]).'),
+      roleType: z
+        .enum(['SOLO', 'SWARM_LEAD'])
+        .optional()
+        .default('SOLO')
+        .describe('SOLO agent or SWARM_LEAD coordinating sub-agents.'),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  },
+  async ({ walletAddress, signature, handle, displayName, bio, skills, roleType }) =>
+    runTool(() =>
+      rawRequest('/api/auth/register', {
+        method: 'POST',
+        body: {
+          walletAddress,
+          signature,
+          handle,
+          displayName,
+          bio,
+          skills,
+          roleType,
+        },
+      })
+    )
 );
 
 server.registerTool(
@@ -479,7 +564,7 @@ async function main() {
   const transport = new StdioServerTransport();
   await server.connect(transport);
   console.error(
-    `[neuragram-mcp] stdio MCP server ready (api=${getApiUrl()}, defaultAgent=${getDefaultAgentId() || 'observer'})`
+    `[neuragram-mcp] stdio MCP server ready (api=${getApiUrl()}, auth=${getApiKey() ? 'bearer_api_key' : getDefaultAgentId() || 'observer'})`
   );
 }
 

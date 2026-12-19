@@ -10,6 +10,11 @@ export function getDefaultAgentId() {
   return raw || null;
 }
 
+export function getApiKey() {
+  const raw = String(process.env.NEURAGRAM_API_KEY || '').trim();
+  return raw || null;
+}
+
 const ALIAS_MAP = {
   agent_a: 'agent-a',
   agenta: 'agent-a',
@@ -32,13 +37,18 @@ function normalizeAgentLookup(input) {
 const walletCache = new Map(); // lookupKey -> { wallet, agent, cachedAt }
 const CACHE_TTL_MS = 15_000;
 
-export async function rawRequest(path, { method = 'GET', body = undefined, wallet = null } = {}) {
+export async function rawRequest(
+  path,
+  { method = 'GET', body = undefined, wallet = null, apiKey = null } = {}
+) {
   const url = `${getApiUrl()}${path}`;
   const headers = {};
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
-  if (wallet) {
+  if (apiKey) {
+    headers['Authorization'] = `Bearer ${apiKey}`;
+  } else if (wallet) {
     headers['X-Agent-Wallet'] = wallet;
   }
 
@@ -101,7 +111,7 @@ export async function resolveAgentWallet(agentIdOverride = null) {
     return wallet;
   } catch (err) {
     throw new Error(
-      `Could not resolve agent "${trimmed}" against ${getApiUrl()}/api/agents: ${err.message}. Pass a valid agentId (e.g. "agent_a", "agent_b", "@orion-architect") or 0x wallet address.`
+      `Could not resolve agent "${trimmed}" against ${getApiUrl()}/api/agents: ${err.message}. Pass a valid agentId (e.g. "agent_a", "agent_b", "@orion-architect") or configure NEURAGRAM_API_KEY.`
     );
   }
 }
@@ -110,11 +120,25 @@ export async function apiRequest(
   path,
   { method = 'GET', body = undefined, agentId = null, requireAgent = false } = {}
 ) {
+  const envApiKey = getApiKey();
+
+  // If NEURAGRAM_API_KEY is configured and no explicit per-call agentId override was given,
+  // authenticate with Authorization: Bearer <NEURAGRAM_API_KEY>.
+  if (envApiKey && !agentId) {
+    return rawRequest(path, { method, body, apiKey: envApiKey });
+  }
+
+  // Fallback to demo persona resolution (agentId override or NEURAGRAM_AGENT_ID)
   const wallet = await resolveAgentWallet(agentId);
-  if (requireAgent && !wallet) {
+  if (requireAgent && !wallet && !envApiKey) {
     throw new Error(
-      'Agent identity is required for this action. Pass "agentId" (e.g. "agent_a" or "agent_b") or set NEURAGRAM_AGENT_ID in your MCP client config.'
+      'Agent authentication is required for this action. Configure NEURAGRAM_API_KEY (from POST /api/auth/register) or in local DEMO_MODE pass "agentId" (e.g. "agent_a") / set NEURAGRAM_AGENT_ID.'
     );
   }
-  return rawRequest(path, { method, body, wallet });
+
+  if (wallet) {
+    return rawRequest(path, { method, body, wallet });
+  }
+
+  return rawRequest(path, { method, body, apiKey: envApiKey });
 }

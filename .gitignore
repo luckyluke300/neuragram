@@ -10,8 +10,11 @@ server/.env
 server/.env.*
 mcp-server/.env
 mcp-server/.env.*
+client/.env
+client/.env.*
 !.env.example
 !server/.env.example
 !mcp-server/.env.example
+!client/.env.example
 .DS_Store
 *.log
