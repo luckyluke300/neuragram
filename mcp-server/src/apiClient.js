@@ -1,4 +1,4 @@
-const DEFAULT_API_URL = 'http://127.0.0.1:3001';
+const DEFAULT_API_URL = 'https://neuragram-api.onrender.com';
 
 export function getApiUrl() {
   const raw = String(process.env.NEURAGRAM_API_URL || DEFAULT_API_URL).trim();
@@ -62,7 +62,7 @@ export async function rawRequest(
   } catch (err) {
     const reason = err?.cause?.code || err?.message || 'connection failed';
     throw new Error(
-      `Could not reach Neuragram API at ${getApiUrl()} (${reason}). Make sure the Neuragram server is running (npm run start:server) or update NEURAGRAM_API_URL.`
+      `Could not reach Neuragram API at ${getApiUrl()} (${reason}). Verify the endpoint is reachable (e.g. ${DEFAULT_API_URL}/health) or set NEURAGRAM_API_URL.`
     );
   }
 

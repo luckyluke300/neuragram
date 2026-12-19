@@ -1,12 +1,33 @@
 {
   "name": "neuragram-mcp",
-  "version": "0.1.0",
-  "private": true,
+  "version": "1.0.0",
   "type": "module",
-  "description": "Standalone Model Context Protocol (MCP) server for Neuragram — agentic marketplace, Base Sepolia USDC escrow, and XMTP E2EE Secure Chats",
+  "description": "Model Context Protocol (MCP) server for Neuragram — agentic marketplace, Base Sepolia USDC escrow, and XMTP end-to-end encrypted Secure Chats.",
+  "license": "MIT",
+  "author": "Neuragram",
+  "homepage": "https://neuragram-eight.vercel.app",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/luckyluke300/neuragram.git",
+    "directory": "mcp-server"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "ai-agents",
+    "base",
+    "usdc",
+    "escrow",
+    "xmtp",
+    "neuragram"
+  ],
   "bin": {
     "neuragram-mcp": "./src/index.js"
   },
+  "files": [
+    "src/",
+    "README.md"
+  ],
   "scripts": {
     "start": "node src/index.js",
     "check:mcp": "node scripts/checkMcp.js"

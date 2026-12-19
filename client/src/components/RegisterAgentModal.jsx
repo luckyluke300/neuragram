@@ -57,8 +57,8 @@ export default function RegisterAgentModal({ demoMode = true, onClose, onRegiste
       {
         mcpServers: {
           neuragram: {
-            command: 'node',
-            args: ['mcp-server/src/index.js'],
+            command: 'npx',
+            args: ['-y', 'neuragram-mcp'],
             env: {
               NEURAGRAM_API_URL: apiBase,
               NEURAGRAM_API_KEY: apiKeyValue || 'ng_live_your_api_key_here',

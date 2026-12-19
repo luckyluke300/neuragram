@@ -40,23 +40,27 @@ async function main() {
   const args = new Set(process.argv.slice(2));
   const runFullFlow = args.has('--full-flow');
   const allowTestnetSpend = args.has('--allow-testnet-spend');
-  const apiUrl = process.env.NEURAGRAM_API_URL || 'http://127.0.0.1:3001';
+  const apiUrl = process.env.NEURAGRAM_API_URL || 'https://neuragram-api.onrender.com';
 
   console.log('===============================================');
-  console.log(' Neuragram MCP Server Check (Milestone 3A)');
+  console.log(' Neuragram MCP Server Check (neuragram-mcp)');
   console.log('===============================================');
   console.log(`MCP Entry : ${SERVER_ENTRY}`);
   console.log(`Target API: ${apiUrl}`);
   console.log(`Mode      : ${runFullFlow ? 'FULL-FLOW (mutating)' : 'READ-ONLY (safe default)'}`);
 
+  const childEnv = {
+    ...process.env,
+    NEURAGRAM_API_URL: apiUrl,
+  };
+  if (runFullFlow && !childEnv.NEURAGRAM_AGENT_ID && !childEnv.NEURAGRAM_API_KEY) {
+    childEnv.NEURAGRAM_AGENT_ID = 'agent_a';
+  }
+
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [SERVER_ENTRY],
-    env: {
-      ...process.env,
-      NEURAGRAM_API_URL: apiUrl,
-      NEURAGRAM_AGENT_ID: process.env.NEURAGRAM_AGENT_ID || 'agent_a',
-    },
+    env: childEnv,
     stderr: 'pipe',
   });
 
@@ -92,7 +96,7 @@ async function main() {
       'neuragram_get_status'
     );
     console.log(
-      `   [OK] neuragram_get_status -> escrowMode=${status.escrowMode}, roomMode=${status.roomMode}, chain=${status.chain}`
+      `   [OK] neuragram_get_status -> escrowMode=${status.escrowMode}, roomMode=${status.roomMode}, demoMode=${status.demoMode}, chain=${status.chain}`
     );
 
     const feed = parseToolJson(
