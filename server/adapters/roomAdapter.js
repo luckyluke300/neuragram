@@ -2,23 +2,24 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { toBytes } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { getDb, nowIso, parseJson } from '../db/database.js';
 
 /**
- * Dual-Mode Secure Chat Adapter (Milestone 2B — @xmtp/node-sdk@8.0.0 E2EE + Local Mock Fallback)
+ * Dual-Mode Secure Chat Adapter (Milestone 2B — @xmtp/node-sdk@6.1.1 E2EE + Local Mock Fallback)
  *
  * Routes Secure Chat operations via `process.env.ROOM_MODE`:
  * - "mock" (default): Local SQLite simulated E2EE channels (zero external network needed).
- * - "xmtp_dev": Real XMTP MLS end-to-end encrypted group chats via `@xmtp/node-sdk` v8,
- *   managing per-agent local encrypted databases under `server/data/xmtp/`.
+ * - "xmtp_dev": Real XMTP MLS end-to-end encrypted group chats on the hosted XMTP `dev` network
+ *   via `@xmtp/node-sdk` v6, managing per-agent encrypted SQLite DBs under `server/data/xmtp/`.
  */
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const XMTP_STORAGE_ROOT = path.resolve(__dirname, '../data/xmtp');
 
-const XMTP_BACKEND_URLS = {
+const XMTP_ENV_URLS = {
   dev: 'https://grpc.dev.xmtp.network:443',
   production: 'https://grpc.production.xmtp.network:443',
   local: 'http://localhost:5556',
@@ -47,12 +48,13 @@ export function getRoomMode() {
 }
 
 export function getXmtpEnv() {
-  return String(process.env.XMTP_ENV || 'dev').trim().toLowerCase() || 'dev';
+  const raw = String(process.env.XMTP_ENV || 'dev').trim().toLowerCase();
+  if (['dev', 'production', 'local'].includes(raw)) return raw;
+  return 'dev';
 }
 
 export function resolveXmtpBackendUrl(envName = getXmtpEnv()) {
-  if (/^https?:\/\//i.test(envName)) return envName;
-  return XMTP_BACKEND_URLS[envName] || XMTP_BACKEND_URLS.dev;
+  return XMTP_ENV_URLS[envName] || XMTP_ENV_URLS.dev;
 }
 
 function normalizeHex32(raw) {
@@ -72,7 +74,7 @@ export const ROOM_ADAPTER_INFO = {
   name: 'MockXmtpRoomAdapter',
   mode: 'mock',
   encryptionProtocol: 'xmtp-v3-mock',
-  milestone2Target: '@xmtp/node-sdk v8 (set ROOM_MODE=xmtp_dev in server/.env)',
+  milestone2Target: '@xmtp/node-sdk v6 (set ROOM_MODE=xmtp_dev in server/.env)',
 };
 
 /**
@@ -288,6 +290,21 @@ class XmtpClientManager {
     return null;
   }
 
+  createEoaSigner(xmtp, clean64Hex) {
+    const account = privateKeyToAccount(`0x${clean64Hex}`);
+    return {
+      type: 'EOA',
+      getIdentifier: () => ({
+        identifier: account.address.toLowerCase(),
+        identifierKind: xmtp.IdentifierKind.Ethereum,
+      }),
+      signMessage: async (message) => {
+        const sigHex = await account.signMessage({ message });
+        return toBytes(sigHex);
+      },
+    };
+  }
+
   async getClientForWallet(walletAddress) {
     const cfg = this.validateConfig();
     const keyHex = this.resolvePrivateKeyForWallet(walletAddress);
@@ -305,17 +322,14 @@ class XmtpClientManager {
         const xmtp = await this.loadSdk();
         const dir = path.join(XMTP_STORAGE_ROOT, cfg.env, derivedAddress);
         fs.mkdirSync(dir, { recursive: true });
+        const dbPath = path.join(dir, `xmtp-${cfg.env}.db3`);
 
-        const signer = await xmtp.localSignerFromPrivateKey(hex32ToBytes(keyHex));
+        const signer = this.createEoaSigner(xmtp, keyHex);
         const client = await xmtp.Client.create(signer, {
-          backend: {
-            url: cfg.backendUrl,
-            appVersion: 'neuragram/0.2.0',
-          },
-          storage: {
-            location: { directory: dir },
-            encryptionKey: hex32ToBytes(cfg.dbEncryptionKeyHex),
-          },
+          env: cfg.env,
+          dbPath,
+          dbEncryptionKey: hex32ToBytes(cfg.dbEncryptionKeyHex),
+          appVersion: 'neuragram/0.2.0',
         });
         return client;
       })().catch((err) => {
@@ -324,7 +338,7 @@ class XmtpClientManager {
         throw createHttpError(
           502,
           'XMTP_INIT_FAILED',
-          `Failed to initialize XMTP client (${cfg.env} @ ${cfg.backendUrl}): ${err.message}. Run "npm run check:xmtp" or set ROOM_MODE=mock.`
+          `Failed to initialize XMTP v6 client (env=${cfg.env} @ ${cfg.backendUrl}): ${err.message}. Run "npm run check:xmtp" or set ROOM_MODE=mock.`
         );
       });
 
@@ -347,7 +361,7 @@ class RoomAdapter {
     if (mode === 'xmtp_dev') {
       const cfg = xmtpManager.getConfig();
       return {
-        name: 'XmtpNodeSdkV8RoomAdapter',
+        name: 'XmtpNodeSdkV6RoomAdapter',
         mode: 'xmtp_dev',
         roomMode: 'xmtp_dev',
         xmtpEnv: cfg.env,
@@ -414,38 +428,40 @@ class RoomAdapter {
 
     if (mode === 'xmtp_dev') {
       const cfg = xmtpManager.validateConfig();
+      const xmtp = await xmtpManager.loadSdk();
       const [hirerWallet, ...peerWallets] = dedupedWallets;
 
       const hirerClient = await xmtpManager.getClientForWallet(hirerWallet);
-      const memberInboxIds = [];
-      const memberIdentities = [];
+      const managedPeerInboxIds = [];
+      let hasExternalPeers = false;
 
       for (const peerWallet of peerWallets) {
         if (xmtpManager.resolvePrivateKeyForWallet(peerWallet)) {
           // Initialize local managed peer client so its XMTP inbox is registered on dev immediately
           const peerClient = await xmtpManager.getClientForWallet(peerWallet);
-          memberInboxIds.push(peerClient.inboxId);
+          managedPeerInboxIds.push(peerClient.inboxId);
         } else {
-          memberIdentities.push({
-            identifier: peerWallet.toLowerCase(),
-            kind: 'ethereum',
-          });
+          hasExternalPeers = true;
         }
       }
 
-      let group;
-      try {
-        const membersArg = memberIdentities.length > 0
-          ? [
-              ...memberInboxIds.map(() => null).filter(Boolean),
-              ...peerWallets.map((w) => ({ identifier: w.toLowerCase(), kind: 'ethereum' })),
-            ]
-          : memberInboxIds;
+      const groupOptions = {
+        groupName: `Neuragram ${roomId}`,
+        groupDescription: `Escrow-gated E2EE Secure Chat for job ${jobId}`,
+      };
 
-        group = await hirerClient.conversations.createGroup(membersArg, {
-          name: `Neuragram ${roomId}`,
-          description: `Escrow-gated E2EE Secure Chat for job ${jobId}`,
-        });
+      try {
+        let group;
+        if (hasExternalPeers) {
+          const identifiers = peerWallets.map((w) => ({
+            identifier: w.toLowerCase(),
+            identifierKind: xmtp.IdentifierKind.Ethereum,
+          }));
+          group = await hirerClient.conversations.createGroupWithIdentifiers(identifiers, groupOptions);
+        } else {
+          group = await hirerClient.conversations.createGroup(managedPeerInboxIds, groupOptions);
+        }
+
         xmtpGroupId = group.id;
         encryptionProtocol = `xmtp-mls-${cfg.env}`;
 
@@ -584,10 +600,10 @@ class RoomAdapter {
     if (room.room_mode === 'xmtp_dev' && room.xmtp_group_id) {
       try {
         const senderClient = await xmtpManager.getClientForWallet(senderWallet);
-        let group = await senderClient.conversations.getById(room.xmtp_group_id);
+        let group = await senderClient.conversations.getConversationById(room.xmtp_group_id);
         if (!group) {
           await senderClient.conversations.sync();
-          group = await senderClient.conversations.getById(room.xmtp_group_id);
+          group = await senderClient.conversations.getConversationById(room.xmtp_group_id);
         }
         if (!group) {
           throw createHttpError(
@@ -825,10 +841,10 @@ class RoomAdapter {
 
     try {
       const client = await xmtpManager.getClientForWallet(requesterWallet);
-      let group = await client.conversations.getById(room.xmtp_group_id);
+      let group = await client.conversations.getConversationById(room.xmtp_group_id);
       if (!group) {
         await client.conversations.sync();
-        group = await client.conversations.getById(room.xmtp_group_id);
+        group = await client.conversations.getConversationById(room.xmtp_group_id);
       }
       if (!group) {
         return loadFromSqlite();
@@ -839,8 +855,8 @@ class RoomAdapter {
       const parsed = [];
 
       for (const m of rawMessages) {
-        if (m.content?.kind !== 'text' || typeof m.content.value !== 'string') continue;
-        const env = parseJson(m.content.value, null);
+        if (typeof m.content !== 'string') continue;
+        const env = parseJson(m.content, null);
         if (!env || env.protocol !== 'neuragram-room-v1') continue;
 
         const agent = env.senderAgentId

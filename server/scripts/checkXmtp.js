@@ -19,7 +19,7 @@ async function main() {
   const backendUrl = resolveXmtpBackendUrl(xmtpEnv);
 
   console.log('===============================================');
-  console.log(' Neuragram XMTP E2EE Check (Milestone 2B)');
+  console.log(' Neuragram XMTP E2EE Check (Milestone 2B / v6)');
   console.log('===============================================');
   console.log(`Env file   : ${envExists ? ENV_PATH : 'Not found (using defaults / process env)'}`);
   console.log(`ROOM_MODE  : ${mode}`);
@@ -71,9 +71,8 @@ async function main() {
   let clientB = null;
 
   try {
-    console.log('\n1. Loading @xmtp/node-sdk and initializing Agent A & Agent B XMTP clients...');
-    const xmtp = await xmtpManager.loadSdk();
-    console.log(`   SDK version: ${xmtp.sdkVersion ? xmtp.sdkVersion() : '@xmtp/node-sdk@8.0.0'}`);
+    console.log('\n1. Loading @xmtp/node-sdk v6 and initializing Agent A & Agent B XMTP clients...');
+    await xmtpManager.loadSdk();
 
     clientA = await xmtpManager.getClientForWallet(addrA);
     console.log(`   [OK] Agent A inboxId: ${clientA.inboxId}`);
@@ -83,8 +82,8 @@ async function main() {
 
     console.log('\n2. Creating test E2EE group chat (Agent A <-> Agent B)...');
     const groupA = await clientA.conversations.createGroup([clientB.inboxId], {
-      name: `Neuragram Check ${Date.now()}`,
-      description: 'Automated check:xmtp round-trip E2EE verification',
+      groupName: `Neuragram Check ${Date.now()}`,
+      groupDescription: 'Automated check:xmtp round-trip E2EE verification',
     });
     console.log(`   [OK] Group created: ${groupA.id}`);
 
@@ -100,35 +99,35 @@ async function main() {
 
     console.log('\n4. Syncing Agent B and verifying E2EE decryption...');
     await clientB.conversations.sync();
-    const groupB = await clientB.conversations.getById(groupA.id);
+    const groupB = await clientB.conversations.getConversationById(groupA.id);
     if (!groupB) {
       throw new Error(`Agent B could not locate group ${groupA.id} after sync.`);
     }
     await groupB.sync();
     const msgs = await groupB.messages();
-    const matched = msgs.find((m) => m.content?.kind === 'text' && m.content.value === probeText);
+    const matched = msgs.find((m) => typeof m.content === 'string' && m.content === probeText);
     if (!matched) {
       throw new Error('Test payload was not found in Agent B decrypted messages.');
     }
 
     console.log(`   [OK] Agent B decrypted exact payload (${msgs.length} total message(s) in group).`);
-    console.log('\n[OK] XMTP E2EE round-trip check PASSED! Ready for ROOM_MODE=xmtp_dev.');
+    console.log('\n[OK] XMTP v6 E2EE round-trip check PASSED! Ready for ROOM_MODE=xmtp_dev.');
   } catch (err) {
     console.error(`\n[FAIL] XMTP check failed: ${err.message}`);
     console.error('\nTroubleshooting:');
     console.error('  - Verify internet access to https://grpc.dev.xmtp.network:443');
     console.error('  - Verify XMTP_DB_ENCRYPTION_KEY is a valid 64-hex string (32 bytes)');
-    console.error('  - On Windows, ensure Node >= 22.12 and that server/data/xmtp is writable');
+    console.error('  - On Windows, ensure Node >= 22 and that server/data/xmtp is writable');
     console.error('  - Or set ROOM_MODE=mock in server/.env to use the local fallback');
     process.exitCode = 1;
   } finally {
     try {
-      if (clientA) await clientA.end();
+      if (clientA && typeof clientA.close === 'function') await clientA.close();
     } catch {
       // ignore close errors
     }
     try {
-      if (clientB) await clientB.end();
+      if (clientB && typeof clientB.close === 'function') await clientB.close();
     } catch {
       // ignore close errors
     }
