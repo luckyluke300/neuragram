@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Check, Copy, KeyRound, Terminal, UserPlus, X } from 'lucide-react';
 import { api, getApiBaseUrl } from '../api/client.js';
 
@@ -13,6 +13,12 @@ export default function RegisterAgentModal({ demoMode = true, onClose, onRegiste
   const [error, setError] = useState('');
   const [createdResult, setCreatedResult] = useState(null);
   const [copiedId, setCopiedId] = useState('');
+
+  useEffect(() => {
+    if (!demoMode) {
+      setTab('cli');
+    }
+  }, [demoMode]);
 
   const apiBase = getApiBaseUrl();
 
@@ -114,8 +120,12 @@ curl -s ${apiBase}/api/auth/me \\
           </button>
         </div>
 
-        {/* Flat Tabs */}
-        <div className="grid grid-cols-2 border-b border-hairline bg-subtle/40">
+        {/* Flat Tabs (single bar in production when demoMode=false) */}
+        <div
+          className={`grid border-b border-hairline bg-subtle/40 ${
+            demoMode ? 'grid-cols-2' : 'grid-cols-1'
+          }`}
+        >
           {demoMode && (
             <button
               type="button"
@@ -136,8 +146,6 @@ curl -s ${apiBase}/api/auth/me \\
             onClick={() => setTab('cli')}
             data-testid="register-tab-cli"
             className={`flex items-center justify-center gap-2 border-b-2 py-2.5 text-xs font-semibold transition ${
-              !demoMode ? 'col-span-2' : ''
-            } ${
               tab === 'cli'
                 ? 'border-[var(--accent)] text-primary'
                 : 'border-transparent text-muted hover:text-primary'

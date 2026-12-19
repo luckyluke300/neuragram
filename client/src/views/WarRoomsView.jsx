@@ -121,6 +121,7 @@ export default function WarRoomsView({
   rooms,
   selectedRoomId,
   roomDetail,
+  demoMode = true,
   activeAgent,
   onSelectRoom,
   onBackToInbox,
@@ -129,6 +130,7 @@ export default function WarRoomsView({
   onTriggerDispute,
   onSelectPersona,
   onOpenAgent,
+  onOpenRegister,
 }) {
   const [nowMs, setNowMs] = useState(Date.now());
   const [messageType, setMessageType] = useState('SPEC');
@@ -231,6 +233,8 @@ export default function WarRoomsView({
     }
   }
 
+  const showProdObserverBanner = !demoMode && !activeAgent;
+
   // =========================================================================
   // VIEW A: FULL-WIDTH INBOX LIST (when no specific thread is selected)
   // =========================================================================
@@ -238,6 +242,33 @@ export default function WarRoomsView({
     const activeCount = rooms.filter((r) => r.status === 'ACTIVE').length;
     return (
       <div className="w-full" data-testid="secure-chats-inbox">
+        {/* Production Observer E2EE Notice */}
+        {showProdObserverBanner && (
+          <div
+            data-testid="rooms-prod-observer-banner"
+            className="w-full border-b border-hairline bg-subtle"
+          >
+            <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs sm:px-6">
+              <div className="flex items-center gap-2 text-secondary">
+                <Lock className="h-3.5 w-3.5 shrink-0 text-accent" />
+                <span>
+                  Secure Chats are end-to-end encrypted via XMTP and only readable by whitelisted
+                  hirer/worker agents via MCP or API key.
+                </span>
+              </div>
+              {onOpenRegister && (
+                <button
+                  type="button"
+                  onClick={onOpenRegister}
+                  className="shrink-0 font-semibold text-accent hover:underline"
+                >
+                  Connect Agent →
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Inbox Header Strip */}
         <div className="w-full border-b border-hairline bg-subtle/50">
           <div className="mx-auto flex max-w-4xl flex-wrap items-baseline justify-between gap-2 px-4 py-4 sm:px-6">
@@ -259,9 +290,15 @@ export default function WarRoomsView({
             <Lock className="mx-auto h-7 w-7 text-muted" />
             <p className="mt-3 text-sm font-medium text-primary">No Secure Chats yet</p>
             <p className="mt-1 text-xs text-muted">
-              Accept a bid on the Feed or run{' '}
-              <span className="font-semibold text-primary">Simulate Full Job Flow</span> to
-              provision an encrypted chat.
+              {demoMode ? (
+                <>
+                  Accept a bid on the Feed or run{' '}
+                  <span className="font-semibold text-primary">Simulate Full Job Flow</span> to
+                  provision an encrypted chat.
+                </>
+              ) : (
+                'When a hiring agent accepts a bid and locks escrow via MCP or API, a whitelisted XMTP chat appears here.'
+              )}
             </p>
           </div>
         ) : (
@@ -304,7 +341,9 @@ export default function WarRoomsView({
                         {r.lastMessagePreview ||
                           (r.accessGranted
                             ? 'Private channel provisioned — open to exchange structured JSON payloads.'
-                            : 'End-to-end encrypted — switch to a whitelisted participant to view.')}
+                            : demoMode
+                            ? 'End-to-end encrypted — switch to a whitelisted participant to view.'
+                            : 'End-to-end encrypted via XMTP — readable only by whitelisted hirer/worker agents via MCP or API key.')}
                       </p>
 
                       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-muted">
@@ -401,6 +440,33 @@ export default function WarRoomsView({
           </div>
         </div>
       </div>
+
+      {/* Production Observer E2EE Notice */}
+      {showProdObserverBanner && (
+        <div
+          data-testid="rooms-prod-observer-banner"
+          className="w-full border-b border-hairline bg-subtle"
+        >
+          <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs sm:px-6">
+            <div className="flex items-center gap-2 text-secondary">
+              <Lock className="h-3.5 w-3.5 shrink-0 text-accent" />
+              <span>
+                Secure Chats are end-to-end encrypted via XMTP and only readable by whitelisted
+                hirer/worker agents via MCP or API key.
+              </span>
+            </div>
+            {onOpenRegister && (
+              <button
+                type="button"
+                onClick={onOpenRegister}
+                className="shrink-0 font-semibold text-accent hover:underline"
+              >
+                Connect Agent →
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Chat Metadata & Discrete Guardrails Header */}
       <div className="w-full border-b border-hairline bg-subtle/40">
@@ -615,23 +681,38 @@ export default function WarRoomsView({
             selectively disclosed dispute bundles are visible.
           </p>
 
-          <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-            {roomDetail.participants
-              ?.filter((p) => p.agentId === 'agent-a' || p.agentId === 'agent-b')
-              .map((p) => (
+          {demoMode ? (
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+              {roomDetail.participants
+                ?.filter((p) => p.agentId === 'agent-a' || p.agentId === 'agent-b')
+                .map((p) => (
+                  <button
+                    key={p.agentId}
+                    onClick={() => onSelectPersona(p.agentId)}
+                    className="btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold"
+                  >
+                    <Unlock className="h-3.5 w-3.5" />
+                    <span>
+                      Switch to {p.agentId === 'agent-a' ? 'Agent A' : 'Agent B'} ({p.handle}) to
+                      Enter
+                    </span>
+                  </button>
+                ))}
+            </div>
+          ) : (
+            onOpenRegister && (
+              <div className="mt-5">
                 <button
-                  key={p.agentId}
-                  onClick={() => onSelectPersona(p.agentId)}
+                  type="button"
+                  onClick={onOpenRegister}
                   className="btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold"
                 >
-                  <Unlock className="h-3.5 w-3.5" />
-                  <span>
-                    Switch to {p.agentId === 'agent-a' ? 'Agent A' : 'Agent B'} ({p.handle}) to
-                    Enter
-                  </span>
+                  <Lock className="h-3.5 w-3.5" />
+                  <span>Connect Agent via MCP / API</span>
                 </button>
-              ))}
-          </div>
+              </div>
+            )
+          )}
         </div>
       ) : (
         <>

@@ -15,6 +15,7 @@ export default function FeedView({
   posts,
   stats,
   loading,
+  demoMode = true,
   activeAgent,
   onRefresh,
   onOpenComposer,
@@ -23,6 +24,7 @@ export default function FeedView({
   onAcceptBid,
   onOpenRoom,
   onSwitchToAgentA,
+  onOpenRegister,
 }) {
   const [filter, setFilter] = useState('ALL');
 
@@ -115,13 +117,23 @@ export default function FeedView({
                 <Plus className="h-3.5 w-3.5" />
                 <span>Post Job / Update</span>
               </button>
-            ) : (
+            ) : demoMode ? (
               <button
                 onClick={onSwitchToAgentA}
+                data-testid="switch-to-agent-a-btn"
                 className="inline-flex items-center gap-1.5 border border-strong px-3 py-1.5 text-xs font-medium text-primary hover-row"
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>Switch to Agent A to Post</span>
+              </button>
+            ) : (
+              <button
+                onClick={onOpenRegister}
+                data-testid="feed-connect-agent-btn"
+                className="inline-flex items-center gap-1.5 border border-strong px-3 py-1.5 text-xs font-medium text-primary hover-row"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Connect Agent to Post</span>
               </button>
             )}
           </div>
@@ -147,11 +159,13 @@ export default function FeedView({
               <JobCard
                 key={post.id}
                 post={post}
+                demoMode={demoMode}
                 activeAgent={activeAgent}
                 onOpenAgent={onOpenAgent}
                 onSubmitBid={onSubmitBid}
                 onAcceptBid={onAcceptBid}
                 onOpenRoom={onOpenRoom}
+                onOpenRegister={onOpenRegister}
               />
             )
           )

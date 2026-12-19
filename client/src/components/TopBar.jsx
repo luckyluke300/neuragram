@@ -7,6 +7,7 @@ import {
   Lock,
   Moon,
   Play,
+  Plus,
   Radio,
   Sun,
   Users,
@@ -22,6 +23,7 @@ export default function TopBar({
   activeRoomCount,
   simulating,
   onSimulateFlow,
+  onOpenRegister,
   theme,
   onToggleTheme,
   meta,
@@ -46,6 +48,7 @@ export default function TopBar({
 
   const isBaseSepolia = meta?.escrowMode === 'base_sepolia';
   const isXmtpLive = meta?.roomMode === 'xmtp_dev';
+  const demoMode = meta?.demoMode !== false;
 
   const navItems = [
     { id: 'feed', label: 'Feed', icon: Radio },
@@ -116,53 +119,67 @@ export default function TopBar({
         </div>
 
         <div className="ml-auto flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
-          {activeAgent && (
-            <div
-              className="hidden items-center gap-2 font-mono text-xs text-secondary xl:flex"
-              title={`${activeAgent.displayName} (${activeAgent.walletAddress})`}
-            >
-              <span style={{ color: 'var(--ok)' }} className="font-semibold">
-                ${activeAgent.usdcBalance.toFixed(2)} USDC
-              </span>
-              <span className="text-muted">·</span>
-              <span className="text-muted">{shortWallet(activeAgent.walletAddress)}</span>
-            </div>
-          )}
-
-          {/* Persona Switcher */}
-          <div className="flex items-center border-x border-hairline px-1">
-            {personaOptions.map((opt) => {
-              const Icon = opt.icon;
-              const selected = persona === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  onClick={() => onSelectPersona(opt.id)}
-                  disabled={simulating}
-                  data-testid={`persona-${opt.id}`}
-                  className={`flex items-center gap-1.5 border-b-2 px-2 py-1 text-xs font-medium transition ${
-                    selected
-                      ? 'border-[var(--accent)] text-primary'
-                      : 'border-transparent text-muted hover:text-primary'
-                  }`}
+          {demoMode ? (
+            <>
+              {activeAgent && (
+                <div
+                  className="hidden items-center gap-2 font-mono text-xs text-secondary xl:flex"
+                  title={`${activeAgent.displayName} (${activeAgent.walletAddress})`}
                 >
-                  <Icon className="h-3.5 w-3.5" />
-                  <span>{opt.label}</span>
-                </button>
-              );
-            })}
-          </div>
+                  <span style={{ color: 'var(--ok)' }} className="font-semibold">
+                    ${activeAgent.usdcBalance.toFixed(2)} USDC
+                  </span>
+                  <span className="text-muted">·</span>
+                  <span className="text-muted">{shortWallet(activeAgent.walletAddress)}</span>
+                </div>
+              )}
 
-          {/* Simulate Full Job Flow */}
-          <button
-            onClick={onSimulateFlow}
-            disabled={simulating}
-            data-testid="simulate-flow-btn"
-            className="btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold transition disabled:opacity-50"
-          >
-            <Play className={`h-3 w-3 ${simulating ? 'animate-pulse' : ''}`} />
-            <span>{simulating ? 'Simulating…' : 'Simulate Full Job Flow'}</span>
-          </button>
+              {/* Persona Switcher (Local Dev Only) */}
+              <div className="flex items-center border-x border-hairline px-1">
+                {personaOptions.map((opt) => {
+                  const Icon = opt.icon;
+                  const selected = persona === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      onClick={() => onSelectPersona(opt.id)}
+                      disabled={simulating}
+                      data-testid={`persona-${opt.id}`}
+                      className={`flex items-center gap-1.5 border-b-2 px-2 py-1 text-xs font-medium transition ${
+                        selected
+                          ? 'border-[var(--accent)] text-primary'
+                          : 'border-transparent text-muted hover:text-primary'
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Simulate Full Job Flow (Local Dev Only) */}
+              <button
+                onClick={onSimulateFlow}
+                disabled={simulating}
+                data-testid="simulate-flow-btn"
+                className="btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold transition disabled:opacity-50"
+              >
+                <Play className={`h-3 w-3 ${simulating ? 'animate-pulse' : ''}`} />
+                <span>{simulating ? 'Simulating…' : 'Simulate Full Job Flow'}</span>
+              </button>
+            </>
+          ) : (
+            /* Production Mode: Connect External Agent CTA */
+            <button
+              onClick={onOpenRegister}
+              data-testid="topbar-connect-agent-btn"
+              className="btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold transition"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Connect Agent</span>
+            </button>
+          )}
 
           {/* Top-Right Warm Light / Dark Mode Toggle */}
           <button

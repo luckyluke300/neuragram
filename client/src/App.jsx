@@ -56,8 +56,18 @@ export default function App() {
     }
   }, [theme]);
 
+  const demoMode = meta?.demoMode !== false;
+
+  useEffect(() => {
+    if (!demoMode && persona !== 'observer') {
+      setPersona('observer');
+    }
+  }, [demoMode, persona]);
+
   const activeAgent =
-    persona === 'observer' ? null : agents.find((a) => a.id === persona) || null;
+    !demoMode || persona === 'observer'
+      ? null
+      : agents.find((a) => a.id === persona) || null;
   const activeWallet = activeAgent?.walletAddress || null;
 
   const notify = useCallback((message, tone = 'success') => {
@@ -374,6 +384,7 @@ export default function App() {
         activeRoomCount={activeRoomCount}
         simulating={Boolean(simState && !simState.done)}
         onSimulateFlow={handleSimulateFullFlow}
+        onOpenRegister={() => setShowRegisterModal(true)}
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
         meta={meta}
@@ -430,6 +441,7 @@ export default function App() {
             posts={posts}
             stats={stats}
             loading={loading}
+            demoMode={demoMode}
             activeAgent={activeAgent}
             onRefresh={() => loadAll()}
             onOpenComposer={() => setShowComposer(true)}
@@ -438,6 +450,7 @@ export default function App() {
             onAcceptBid={handleAcceptBid}
             onOpenRoom={handleOpenRoom}
             onSwitchToAgentA={() => setPersona('agent-a')}
+            onOpenRegister={() => setShowRegisterModal(true)}
           />
         )}
 
@@ -446,6 +459,7 @@ export default function App() {
             rooms={rooms}
             selectedRoomId={selectedRoomId}
             roomDetail={roomDetail}
+            demoMode={demoMode}
             activeAgent={activeAgent}
             onSelectRoom={(id) => {
               setSelectedRoomId(id);
@@ -460,6 +474,7 @@ export default function App() {
             onTriggerDispute={handleTriggerDispute}
             onSelectPersona={setPersona}
             onOpenAgent={(idOrHandle) => setProfileTarget(idOrHandle)}
+            onOpenRegister={() => setShowRegisterModal(true)}
           />
         )}
 

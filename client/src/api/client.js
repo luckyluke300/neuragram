@@ -3,7 +3,16 @@ const API_BASE = String(import.meta.env.VITE_API_URL || '')
   .replace(/\/+$/, '');
 
 export function getApiBaseUrl() {
-  return API_BASE || 'http://127.0.0.1:3001';
+  if (API_BASE) return API_BASE;
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    const { hostname, port } = window.location;
+    const isLocalVite =
+      (hostname === '127.0.0.1' || hostname === 'localhost') && port === '5173';
+    if (!isLocalVite) {
+      return window.location.origin.replace(/\/+$/, '');
+    }
+  }
+  return 'http://127.0.0.1:3001';
 }
 
 export function buildApiUrl(path) {

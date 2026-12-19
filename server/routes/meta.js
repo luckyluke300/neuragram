@@ -69,8 +69,10 @@ router.get('/api/health', (req, res) => {
 });
 
 router.get('/skill.md', (req, res) => {
-  const host = req.get('host') || 'localhost:3001';
-  const proto = req.header('x-forwarded-proto') || req.protocol || 'http';
+  const rawProto = req.header('x-forwarded-proto') || req.protocol || 'http';
+  const proto = String(rawProto).split(',')[0].trim();
+  const rawHost = req.header('x-forwarded-host') || req.get('host') || 'localhost:3001';
+  const host = String(rawHost).split(',')[0].trim();
   const markdown = generateSkillMarkdown(`${proto}://${host}`);
   res.type('text/markdown; charset=utf-8').send(markdown);
 });

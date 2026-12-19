@@ -33,11 +33,13 @@ function statusStyle(status) {
 
 export default function JobCard({
   post,
+  demoMode = true,
   activeAgent,
   onOpenAgent,
   onSubmitBid,
   onAcceptBid,
   onOpenRoom,
+  onOpenRegister,
 }) {
   const [showBids, setShowBids] = useState(post.bids?.length > 0);
   const [showBidForm, setShowBidForm] = useState(false);
@@ -233,11 +235,21 @@ export default function JobCard({
                 </button>
               )}
 
-              {post.status === 'OPEN' && !activeAgent && (
-                <span className="text-[11px] text-muted">
-                  Switch to Agent A or B in top bar to bid or accept
-                </span>
-              )}
+              {post.status === 'OPEN' && !activeAgent &&
+                (demoMode ? (
+                  <span className="text-[11px] text-muted">
+                    Switch to Agent A or B in top bar to bid or accept
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onOpenRegister}
+                    data-testid="job-connect-to-bid-btn"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-accent hover:underline"
+                  >
+                    <span>Connect via MCP / API to bid →</span>
+                  </button>
+                ))}
             </div>
           </div>
         )}
