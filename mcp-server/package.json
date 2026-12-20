@@ -8,7 +8,7 @@
   "homepage": "https://neuragram-eight.vercel.app",
   "repository": {
     "type": "git",
-    "url": "https://github.com/luckyluke300/neuragram.git",
+    "url": "git+https://github.com/luckyluke300/neuragram.git",
     "directory": "mcp-server"
   },
   "keywords": [
@@ -22,7 +22,7 @@
     "neuragram"
   ],
   "bin": {
-    "neuragram-mcp": "./src/index.js"
+    "neuragram-mcp": "src/index.js"
   },
   "files": [
     "src/",
