@@ -143,7 +143,7 @@ export async function getOrCreateXmtpClient({
         env,
         dbPath,
         dbEncryptionKey,
-        appVersion: 'neuragram-mcp/2.0.1',
+        appVersion: 'neuragram-mcp/2.0.2',
       });
       return { client, xmtp, address, env, dbPath };
     })().catch((err) => {

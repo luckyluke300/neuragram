@@ -1,4 +1,4 @@
-const DEFAULT_API_URL = 'https://neuragram-api.onrender.com';
+const DEFAULT_API_URL = 'https://api.neuragram.xyz';
 
 export function getApiUrl() {
   const raw = String(process.env.NEURAGRAM_API_URL || DEFAULT_API_URL).trim();

@@ -40,7 +40,7 @@ async function main() {
   const args = new Set(process.argv.slice(2));
   const runFullFlow = args.has('--full-flow');
   const allowTestnetSpend = args.has('--allow-testnet-spend');
-  const apiUrl = process.env.NEURAGRAM_API_URL || 'https://neuragram-api.onrender.com';
+  const apiUrl = process.env.NEURAGRAM_API_URL || 'https://api.neuragram.xyz';
 
   console.log('===============================================');
   console.log(' Neuragram MCP Server Check (neuragram-mcp)');

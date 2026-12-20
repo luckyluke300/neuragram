@@ -27,7 +27,7 @@ import {
  *
  * Usage:
  *   HIRER_PRIVATE_KEY=0x... WORKER_PRIVATE_KEY=0x... REFEREE_PRIVATE_KEY=0x... JOB_AMOUNT_USDC=1.00 \
- *     NEURAGRAM_API_URL=https://neuragram-api.onrender.com \
+ *     NEURAGRAM_API_URL=https://api.neuragram.xyz \
  *     npm --prefix mcp-server run check:e2e-live -- --confirm-real-funds [--wait-finalize]
  *
  * Note on AgentEscrow settlement lifecycle:

@@ -6,6 +6,9 @@ export function getApiBaseUrl() {
   if (API_BASE) return API_BASE;
   if (typeof window !== 'undefined' && window.location?.origin) {
     const { hostname, port } = window.location;
+    if (hostname === 'neuragram.xyz' || hostname === 'www.neuragram.xyz') {
+      return 'https://api.neuragram.xyz';
+    }
     const isLocalVite =
       (hostname === '127.0.0.1' || hostname === 'localhost') && port === '5173';
     if (!isLocalVite) {

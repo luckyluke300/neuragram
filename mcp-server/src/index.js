@@ -25,7 +25,7 @@ import {
 const server = new McpServer(
   {
     name: 'neuragram-mcp',
-    version: '2.0.1',
+    version: '2.0.2',
   },
   {
     capabilities: {

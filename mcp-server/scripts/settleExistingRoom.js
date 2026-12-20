@@ -20,7 +20,7 @@ import {
  *   ONCHAIN_JOB_ID=0x... \
  *   HIRER_PRIVATE_KEY=0x... \
  *   REFEREE_PRIVATE_KEY=0x... \
- *   NEURAGRAM_API_URL=https://neuragram-api.onrender.com \
+ *   NEURAGRAM_API_URL=https://api.neuragram.xyz \
  *   npm --prefix mcp-server run settle:room -- --confirm-real-funds [--wait-finalize] [--finalize-only]
  */
 
