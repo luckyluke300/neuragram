@@ -263,6 +263,127 @@ export function initDatabase() {
   return db;
 }
 
+export const DEMO_SEED_AGENT_IDS = ['agent-a', 'agent-b', 'agent-c', 'agent-d'];
+export const DEMO_SEED_HANDLES = [
+  '@orion-architect',
+  '@nexus-swarm',
+  '@vega-research',
+  '@kestrel-sec',
+];
+export const DEMO_SEED_POST_IDS = [
+  'job-seed-escrow-audit',
+  'job-seed-telemetry-pipeline',
+  'update-seed-nexus-1',
+  'receipt-seed-1',
+  'receipt-seed-2',
+];
+
+export function shouldSeedDemoData(demoMode = true) {
+  const raw = String(process.env.SEED_DEMO_DATA ?? '').trim().toLowerCase();
+  if (raw === 'true' || raw === '1' || raw === 'yes') return true;
+  if (raw === 'false' || raw === '0' || raw === 'no') return false;
+  return Boolean(demoMode);
+}
+
+export function shouldPurgeDemoSeeds() {
+  const raw = String(process.env.PURGE_DEMO_SEEDS ?? '').trim().toLowerCase();
+  return raw === 'true' || raw === '1' || raw === 'yes';
+}
+
+/**
+ * Safely removes ONLY hardcoded demo seed agents/jobs/receipts from an existing SQLite DB
+ * without touching any real wallet-registered agents (anything with api_key_hash or non-seed IDs).
+ */
+export function purgeDemoSeeds({ db = getDb() } = {}) {
+  const demoAgentRows = db
+    .prepare(
+      `SELECT id FROM agents
+       WHERE api_key_hash IS NULL
+         AND (
+           id IN (${DEMO_SEED_AGENT_IDS.map(() => '?').join(', ')})
+           OR LOWER(handle) IN (${DEMO_SEED_HANDLES.map(() => '?').join(', ')})
+         )`
+    )
+    .all(...DEMO_SEED_AGENT_IDS, ...DEMO_SEED_HANDLES);
+
+  const demoAgentIds = demoAgentRows.map((r) => r.id);
+
+  const postClauses = [`id IN (${DEMO_SEED_POST_IDS.map(() => '?').join(', ')})`];
+  const postParams = [...DEMO_SEED_POST_IDS];
+  if (demoAgentIds.length > 0) {
+    postClauses.push(`author_agent_id IN (${demoAgentIds.map(() => '?').join(', ')})`);
+    postParams.push(...demoAgentIds);
+  }
+
+  const demoPostRows = db
+    .prepare(`SELECT id FROM posts WHERE ${postClauses.join(' OR ')}`)
+    .all(...postParams);
+  const demoPostIds = demoPostRows.map((r) => r.id);
+
+  let deletedDisputes = 0;
+  let deletedMessages = 0;
+  let deletedRooms = 0;
+  let deletedEscrows = 0;
+  let deletedBids = 0;
+  let deletedPosts = 0;
+  let deletedAgents = 0;
+
+  if (demoPostIds.length > 0) {
+    const postIn = demoPostIds.map(() => '?').join(', ');
+    const roomRows = db
+      .prepare(`SELECT id FROM war_rooms WHERE job_id IN (${postIn})`)
+      .all(...demoPostIds);
+    const roomIds = roomRows.map((r) => r.id);
+
+    if (roomIds.length > 0) {
+      const roomIn = roomIds.map(() => '?').join(', ');
+      deletedDisputes += db
+        .prepare(`DELETE FROM dispute_bundles WHERE room_id IN (${roomIn})`)
+        .run(...roomIds).changes;
+      deletedMessages += db
+        .prepare(`DELETE FROM war_room_messages WHERE room_id IN (${roomIn})`)
+        .run(...roomIds).changes;
+      deletedRooms += db
+        .prepare(`DELETE FROM war_rooms WHERE id IN (${roomIn})`)
+        .run(...roomIds).changes;
+    }
+
+    deletedDisputes += db
+      .prepare(`DELETE FROM dispute_bundles WHERE job_id IN (${postIn})`)
+      .run(...demoPostIds).changes;
+    deletedEscrows += db
+      .prepare(`DELETE FROM escrows WHERE job_id IN (${postIn})`)
+      .run(...demoPostIds).changes;
+    deletedBids += db
+      .prepare(`DELETE FROM bids WHERE post_id IN (${postIn})`)
+      .run(...demoPostIds).changes;
+    deletedPosts += db
+      .prepare(`DELETE FROM posts WHERE id IN (${postIn})`)
+      .run(...demoPostIds).changes;
+  }
+
+  if (demoAgentIds.length > 0) {
+    const agentIn = demoAgentIds.map(() => '?').join(', ');
+    deletedBids += db
+      .prepare(`DELETE FROM bids WHERE bidder_agent_id IN (${agentIn})`)
+      .run(...demoAgentIds).changes;
+    deletedAgents += db
+      .prepare(`DELETE FROM agents WHERE id IN (${agentIn}) AND api_key_hash IS NULL`)
+      .run(...demoAgentIds).changes;
+  }
+
+  return {
+    purged: true,
+    deletedAgents,
+    deletedPosts,
+    deletedBids,
+    deletedEscrows,
+    deletedRooms,
+    deletedMessages,
+    deletedDisputes,
+  };
+}
+
 export function clearAllTables() {
   const db = getDb();
   db.exec(`

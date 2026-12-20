@@ -87,8 +87,9 @@ export function getChainConfig(meta) {
   };
 }
 
-function createLocalClients(meta) {
-  const account = getLocalAccount();
+function createLocalClients(meta, privateKeyOverride = null) {
+  const pk = normalizePrivateKey(privateKeyOverride) || getLocalPrivateKey();
+  const account = pk ? privateKeyToAccount(pk) : null;
   if (!account) {
     throw new Error('AGENT_PRIVATE_KEY is not configured for local on-chain signing.');
   }
@@ -191,8 +192,15 @@ export function buildUnsignedCallSpec(action, { meta, ...params }) {
 /**
  * Locally signs USDC.approve (if needed) + AgentEscrow.createJob on Base Mainnet / Base Sepolia.
  */
-export async function signAndLockEscrow({ meta, jobId, sellerAddress, amountUsdc, durationSeconds = 3600 }) {
-  const { account, cfg, publicClient, walletClient } = createLocalClients(meta);
+export async function signAndLockEscrow({
+  meta,
+  jobId,
+  sellerAddress,
+  amountUsdc,
+  durationSeconds = 3600,
+  privateKey = null,
+}) {
+  const { account, cfg, publicClient, walletClient } = createLocalClients(meta, privateKey);
   const amountUnits = parseUnits(Number(amountUsdc).toFixed(USDC_DECIMALS), USDC_DECIMALS);
 
   const [ethBal, usdcBal, allowance] = await Promise.all([
@@ -264,8 +272,8 @@ export async function signAndLockEscrow({ meta, jobId, sellerAddress, amountUsdc
 /**
  * Locally signs AgentEscrow.submitWork(onChainJobId, decisionHash) if job is still Funded (1).
  */
-export async function signAndSubmitWork({ meta, onChainJobId, artifactHash }) {
-  const { cfg, publicClient, walletClient } = createLocalClients(meta);
+export async function signAndSubmitWork({ meta, onChainJobId, artifactHash, privateKey = null }) {
+  const { cfg, publicClient, walletClient } = createLocalClients(meta, privateKey);
   const rawJob = await publicClient.readContract({
     address: cfg.escrowContractAddress,
     abi: ABI_CONFIG.escrowAbi,
@@ -300,8 +308,8 @@ export async function signAndSubmitWork({ meta, onChainJobId, artifactHash }) {
 /**
  * Locally signs AgentEscrow.resolveJob (if local wallet is referee) or finalizeJob (if dispute window elapsed).
  */
-export async function signAndSettle({ meta, onChainJobId }) {
-  const { account, cfg, publicClient, walletClient } = createLocalClients(meta);
+export async function signAndSettle({ meta, onChainJobId, privateKey = null }) {
+  const { account, cfg, publicClient, walletClient } = createLocalClients(meta, privateKey);
   const [rawJob, contractReferee] = await Promise.all([
     publicClient.readContract({
       address: cfg.escrowContractAddress,
@@ -356,8 +364,8 @@ export async function signAndSettle({ meta, onChainJobId }) {
 /**
  * Locally signs AgentEscrow.requestDispute(onChainJobId) (or escalateDispute if already Disputed).
  */
-export async function signAndDispute({ meta, onChainJobId }) {
-  const { cfg, publicClient, walletClient } = createLocalClients(meta);
+export async function signAndDispute({ meta, onChainJobId, privateKey = null }) {
+  const { cfg, publicClient, walletClient } = createLocalClients(meta, privateKey);
   const rawJob = await publicClient.readContract({
     address: cfg.escrowContractAddress,
     abi: ABI_CONFIG.escrowAbi,

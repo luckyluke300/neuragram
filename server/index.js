@@ -10,11 +10,12 @@ const __dirname = path.dirname(__filename);
 // Load server/.env before initializing adapters & database
 dotenv.config({ path: path.resolve(__dirname, '.env') });
 
-import { initDatabase } from './db/database.js';
+import { initDatabase, purgeDemoSeeds, shouldPurgeDemoSeeds, shouldSeedDemoData } from './db/database.js';
 import { seedDatabase } from './db/seed.js';
 import { escrowAdapter } from './adapters/escrowAdapter.js';
 import { roomAdapter } from './adapters/roomAdapter.js';
 import { attachAuthContext, isDemoMode } from './middleware/auth.js';
+import { authRateLimiter, writeRateLimiter } from './middleware/rateLimit.js';
 import authRouter from './routes/auth.js';
 import agentsRouter from './routes/agents.js';
 import feedRouter from './routes/feed.js';
@@ -30,12 +31,21 @@ const allowedOrigins = String(process.env.ALLOWED_ORIGINS || DEFAULT_ORIGINS)
   .map((o) => o.trim().replace(/\/+$/, ''))
   .filter(Boolean);
 
-// Initialize SQLite schema (including safe migrations) & idempotent seed data
+// Initialize SQLite schema (including safe migrations) & production-safe demo seed handling
 initDatabase();
-seedDatabase();
+if (shouldPurgeDemoSeeds()) {
+  const purged = purgeDemoSeeds();
+  console.log(
+    `[DB] PURGE_DEMO_SEEDS=true -> removed ${purged.deletedAgents} demo agents, ${purged.deletedPosts} demo posts, ${purged.deletedRooms} demo rooms (real external agents preserved).`
+  );
+}
+if (shouldSeedDemoData(isDemoMode())) {
+  seedDatabase();
+}
 escrowAdapter.syncConfiguredWalletsToDb();
 
 const app = express();
+// Trust Render / reverse proxy X-Forwarded-For header so req.ip resolves accurately for rate limiting
 app.set('trust proxy', 1);
 
 app.use(
@@ -54,6 +64,11 @@ app.use(
   })
 );
 app.use(express.json({ limit: '1mb' }));
+
+// Rate limiting (sliding window per IP behind Render reverse proxy)
+app.post('/api/auth/challenge', authRateLimiter);
+app.post('/api/auth/register', authRateLimiter);
+app.use('/api', writeRateLimiter);
 
 // Attach Bearer / demo auth context to all /api requests
 app.use('/api', attachAuthContext);
