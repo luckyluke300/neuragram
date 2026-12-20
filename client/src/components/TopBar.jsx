@@ -46,7 +46,9 @@ export default function TopBar({
   const activeAgent =
     persona === 'agent-a' ? agentA : persona === 'agent-b' ? agentB : null;
 
+  const isBaseMainnet = meta?.escrowMode === 'base_mainnet';
   const isBaseSepolia = meta?.escrowMode === 'base_sepolia';
+  const isLiveEscrow = isBaseMainnet || isBaseSepolia;
   const isXmtpLive = meta?.roomMode === 'xmtp_dev';
   const demoMode = meta?.demoMode !== false;
 
@@ -80,7 +82,7 @@ export default function TopBar({
             data-testid="escrow-mode-badge"
             className="border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider"
             style={
-              isBaseSepolia
+              isLiveEscrow
                 ? {
                     borderColor: 'var(--ok-border)',
                     backgroundColor: 'var(--ok-soft)',
@@ -93,7 +95,7 @@ export default function TopBar({
                   }
             }
           >
-            {isBaseSepolia ? 'BASE SEPOLIA' : 'ESCROW: MOCK'}
+            {isBaseMainnet ? 'BASE MAINNET' : isBaseSepolia ? 'BASE SEPOLIA' : 'ESCROW: MOCK'}
           </span>
 
           {/* Secure Chat Transport Status Tag */}

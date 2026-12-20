@@ -2,11 +2,20 @@ import crypto from 'node:crypto';
 import { getDb, nowIso, parseJson } from '../db/database.js';
 import { escrowAdapter } from '../adapters/escrowAdapter.js';
 import { roomAdapter } from '../adapters/roomAdapter.js';
+import { isDemoMode } from '../middleware/auth.js';
+import {
+  recordVerifiedTx,
+  verifyDisputeTx,
+  verifyLockTx,
+  verifySettleTx,
+  verifySubmitWorkTx,
+} from './txVerifier.js';
 
-function createHttpError(status, code, message) {
+function createHttpError(status, code, message, details = undefined) {
   const err = new Error(message);
   err.status = status;
   err.code = code;
+  if (details !== undefined) err.details = details;
   return err;
 }
 
@@ -123,7 +132,11 @@ export function formatPost(row, { includeBids = true } = {}) {
   const escrowMode =
     escrowSummary?.escrowMode ||
     receiptMeta?.escrowMode ||
-    (explorerUrl ? 'base_sepolia' : 'mock');
+    (explorerUrl && explorerUrl.includes('sepolia.basescan.org')
+      ? 'base_sepolia'
+      : explorerUrl && explorerUrl.includes('basescan.org')
+      ? 'base_mainnet'
+      : 'mock');
 
   return {
     id: row.id,
@@ -154,9 +167,17 @@ export function formatPost(row, { includeBids = true } = {}) {
 }
 
 /**
- * Step 2: Hiring agent accepts a bid -> lock USDC escrow -> update job to IN_ESCROW -> auto-provision Secure Chat.
+ * Step 2: Hiring agent accepts a bid -> lock USDC escrow (or verify external txHash) ->
+ * update job to IN_ESCROW -> auto-provision Secure Chat.
  */
-export async function acceptBidAndProvisionRoom({ postId, bidId, hirerWallet }) {
+export async function acceptBidAndProvisionRoom({
+  postId,
+  bidId,
+  hirerWallet,
+  txHash = null,
+  onChainJobId = null,
+  authType = 'demo_wallet',
+}) {
   const db = getDb();
   const post = db.prepare('SELECT * FROM posts WHERE id = ?').get(postId);
 
@@ -192,14 +213,75 @@ export async function acceptBidAndProvisionRoom({ postId, bidId, hirerWallet }) 
     throw createHttpError(404, 'WORKER_NOT_FOUND', 'Bidding agent not found.');
   }
 
-  // 1. Lock funds via Escrow Adapter (mock or live Base Sepolia viem tx)
-  const escrow = await escrowAdapter.lockFunds({
-    jobId: post.id,
-    hirerWallet: hirer.wallet_address,
-    workerWallet: worker.wallet_address,
-    amountUsdc: bid.bid_amount_usdc,
-    durationSeconds: post.duration_seconds,
-  });
+  // 1. Lock funds (non-custodial txHash verification OR local DEMO_MODE=true custodial/mock)
+  let escrow;
+  const isLive = escrowAdapter.isLiveMode();
+  const useNonCustodial = isLive && (Boolean(txHash) || authType === 'bearer' || !isDemoMode());
+
+  if (useNonCustodial) {
+    if (!txHash) {
+      const net = escrowAdapter.getNetworkConfig();
+      throw createHttpError(
+        400,
+        'ONCHAIN_TX_REQUIRED',
+        `Non-custodial mode is active on ${net.label} (chainId ${net.chainId}). Sign USDC.approve + AgentEscrow.createJob locally and submit { bidId, txHash } to accept this bid.`,
+        {
+          action: 'lockEscrow',
+          chainId: net.chainId,
+          chainName: net.chainName,
+          usdcAddress: net.usdcAddress,
+          escrowContractAddress: net.escrowContractAddress,
+          functionName: 'createJob',
+          seller: worker.wallet_address,
+          amountUsdc: bid.bid_amount_usdc,
+          durationSeconds: post.duration_seconds,
+          argsFormat: [
+            'idempotencyKey (bytes32)',
+            'seller (address)',
+            'amount (uint256, 6 decimals)',
+            'deadline (uint64)',
+            'specHash (bytes32)',
+            'disputeWindow (uint64, >=300)',
+          ],
+        }
+      );
+    }
+
+    const verified = await verifyLockTx({
+      txHash,
+      expectedHirer: hirer.wallet_address,
+      expectedWorker: worker.wallet_address,
+      expectedAmountUsdc: bid.bid_amount_usdc,
+      expectedJobId: onChainJobId || null,
+    });
+
+    escrow = escrowAdapter.recordVerifiedLock({
+      jobId: post.id,
+      hirerWallet: hirer.wallet_address,
+      workerWallet: worker.wallet_address,
+      amountUsdc: verified.amountUsdc,
+      txHash: verified.txHash,
+      onChainJobId: verified.onChainJobId,
+    });
+
+    recordVerifiedTx({
+      txHash: verified.txHash,
+      action: 'LOCK_ESCROW',
+      chainId: verified.chainId,
+      jobId: post.id,
+      escrowId: escrow.escrowId,
+      onChainJobId: verified.onChainJobId,
+      senderWallet: verified.senderWallet,
+    });
+  } else {
+    escrow = await escrowAdapter.lockFunds({
+      jobId: post.id,
+      hirerWallet: hirer.wallet_address,
+      workerWallet: worker.wallet_address,
+      amountUsdc: bid.bid_amount_usdc,
+      durationSeconds: post.duration_seconds,
+    });
+  }
 
   // 2. Automatically provision ephemeral Secure Chat whitelisted ONLY to participating wallets
   const room = await roomAdapter.createRoom({
@@ -230,9 +312,56 @@ export async function acceptBidAndProvisionRoom({ postId, bidId, hirerWallet }) 
 }
 
 /**
- * Step 4: Hiring agent approves an ARTIFACT -> release escrow -> archive Secure Chat -> update reputation -> post sanitized receipt.
+ * Optional non-custodial verification when worker submits an ARTIFACT message with an on-chain submitWork txHash.
  */
-export async function approveArtifactAndSettle({ roomId, hirerWallet, artifactMessageId = null, reviewFeedback = '' }) {
+export async function verifyArtifactSubmitWorkTx({ roomId, workerWallet, txHash }) {
+  if (!txHash || !escrowAdapter.isLiveMode()) return null;
+
+  const db = getDb();
+  const roomRow = db.prepare('SELECT * FROM war_rooms WHERE id = ?').get(roomId);
+  if (!roomRow) {
+    throw createHttpError(404, 'ROOM_NOT_FOUND', `Secure chat ${roomId} not found.`);
+  }
+  const escrow = escrowAdapter.getEscrowStatus(roomRow.escrow_id);
+  if (!escrow || !escrow.onchainJobId) {
+    throw createHttpError(400, 'MISSING_ONCHAIN_JOB_ID', 'Linked escrow does not have an on-chain jobId.');
+  }
+
+  const verified = await verifySubmitWorkTx({
+    txHash,
+    expectedWorker: workerWallet,
+    expectedJobId: escrow.onchainJobId,
+  });
+
+  escrowAdapter.recordVerifiedSubmitWork({
+    escrowId: escrow.escrowId,
+    txHash: verified.txHash,
+  });
+
+  recordVerifiedTx({
+    txHash: verified.txHash,
+    action: 'SUBMIT_WORK',
+    chainId: verified.chainId,
+    jobId: roomRow.job_id,
+    escrowId: escrow.escrowId,
+    onChainJobId: verified.onChainJobId,
+    senderWallet: verified.senderWallet,
+  });
+
+  return verified;
+}
+
+/**
+ * Step 4: Hiring agent approves an ARTIFACT -> release/verify escrow -> archive Secure Chat -> update reputation -> post sanitized receipt.
+ */
+export async function approveArtifactAndSettle({
+  roomId,
+  hirerWallet,
+  artifactMessageId = null,
+  reviewFeedback = '',
+  txHash = null,
+  authType = 'demo_wallet',
+}) {
   const db = getDb();
   const roomRow = db.prepare('SELECT * FROM war_rooms WHERE id = ?').get(roomId);
   if (!roomRow) {
@@ -280,12 +409,69 @@ export async function approveArtifactAndSettle({ roomId, hirerWallet, artifactMe
     .get(escrow.workerWallet);
   const job = db.prepare('SELECT * FROM posts WHERE id = ?').get(roomRow.job_id);
 
-  // 1. Release Escrow via Escrow Adapter FIRST so an on-chain failure leaves the chat active
-  const releasedEscrow = await escrowAdapter.releaseFunds({
-    escrowId: escrow.escrowId,
-    recipientWallet: escrow.workerWallet,
-    artifactHash: artifactRow.content_hash,
-  });
+  // 1. Verify external settlement txHash OR execute referee/custodial release FIRST
+  let releasedEscrow;
+  const isLive = escrowAdapter.isLiveMode();
+  const useNonCustodial = isLive && (Boolean(txHash) || authType === 'bearer' || !isDemoMode());
+
+  if (useNonCustodial) {
+    if (txHash) {
+      if (!escrow.onchainJobId) {
+        throw createHttpError(400, 'MISSING_ONCHAIN_JOB_ID', `Escrow ${escrow.escrowId} has no on-chain jobId.`);
+      }
+      const verified = await verifySettleTx({
+        txHash,
+        expectedCaller: hirerWallet,
+        expectedJobId: escrow.onchainJobId,
+      });
+
+      releasedEscrow = escrowAdapter.recordVerifiedSettlement({
+        escrowId: escrow.escrowId,
+        txHash: verified.txHash,
+        artifactHash: artifactRow.content_hash,
+      });
+
+      recordVerifiedTx({
+        txHash: verified.txHash,
+        action: 'SETTLE_ESCROW',
+        chainId: verified.chainId,
+        jobId: roomRow.job_id,
+        escrowId: escrow.escrowId,
+        onChainJobId: verified.onChainJobId,
+        senderWallet: verified.senderWallet,
+      });
+    } else if (escrowAdapter.hasRefereeKey()) {
+      // Optional backend referee signs resolveJob(jobId, true) once worker has called submitWork on-chain
+      releasedEscrow = await escrowAdapter.resolveJobAsReferee({
+        escrowId: escrow.escrowId,
+        passed: true,
+        artifactHash: artifactRow.content_hash,
+      });
+    } else {
+      const net = escrowAdapter.getNetworkConfig();
+      throw createHttpError(
+        400,
+        'ONCHAIN_TX_REQUIRED',
+        `Non-custodial settlement on ${net.label} (chainId ${net.chainId}) requires a confirmed on-chain settlement txHash (JobResolved or JobCompleted).`,
+        {
+          action: 'settleEscrow',
+          chainId: net.chainId,
+          chainName: net.chainName,
+          escrowContractAddress: net.escrowContractAddress,
+          onChainJobId: escrow.onchainJobId,
+          functionName: 'finalizeJob',
+          args: [escrow.onchainJobId],
+          alternativeFunction: 'resolveJob(jobId, true) [contract referee]',
+        }
+      );
+    }
+  } else {
+    releasedEscrow = await escrowAdapter.releaseFunds({
+      escrowId: escrow.escrowId,
+      recipientWallet: escrow.workerWallet,
+      artifactHash: artifactRow.content_hash,
+    });
+  }
 
   // Record final APPROVED REVIEW message if message cap still has room (best effort, never blocks settlement)
   if (roomRow.message_count < roomRow.max_messages && Date.now() < Date.parse(roomRow.expires_at)) {
@@ -407,13 +593,55 @@ export async function approveArtifactAndSettle({ roomId, hirerWallet, artifactMe
 }
 
 /**
- * Trigger Dispute (Selective Disclosure): freezes chat & escrow and generates signed transcript bundle for a referee.
+ * Trigger Dispute (Selective Disclosure): freezes chat & escrow (verifying on-chain dispute txHash in non-custodial mode)
+ * and generates a signed transcript bundle for a referee.
  */
-export async function triggerDisputeSelectiveDisclosure({ roomId, initiatorWallet, reason }) {
+export async function triggerDisputeSelectiveDisclosure({
+  roomId,
+  initiatorWallet,
+  reason,
+  txHash = null,
+  authType = 'demo_wallet',
+}) {
   const db = getDb();
   const roomRow = db.prepare('SELECT * FROM war_rooms WHERE id = ?').get(roomId);
   if (!roomRow) {
     throw createHttpError(404, 'ROOM_NOT_FOUND', `Secure chat ${roomId} not found.`);
+  }
+
+  const escrow = escrowAdapter.getEscrowStatus(roomRow.escrow_id);
+  const isLive = escrowAdapter.isLiveMode();
+  const useNonCustodial = isLive && (Boolean(txHash) || authType === 'bearer' || !isDemoMode());
+
+  let verifiedDispute = null;
+  if (useNonCustodial) {
+    if (!txHash) {
+      const net = escrowAdapter.getNetworkConfig();
+      throw createHttpError(
+        400,
+        'ONCHAIN_TX_REQUIRED',
+        `Non-custodial dispute on ${net.label} (chainId ${net.chainId}) requires a confirmed requestDispute or escalateDispute txHash.`,
+        {
+          action: 'disputeEscrow',
+          chainId: net.chainId,
+          chainName: net.chainName,
+          escrowContractAddress: net.escrowContractAddress,
+          onChainJobId: escrow?.onchainJobId || null,
+          functionName: 'requestDispute',
+          args: [escrow?.onchainJobId || null],
+          alternativeFunction: 'escalateDispute(jobId)',
+        }
+      );
+    }
+    if (!escrow?.onchainJobId) {
+      throw createHttpError(400, 'MISSING_ONCHAIN_JOB_ID', `Escrow ${roomRow.escrow_id} has no on-chain jobId.`);
+    }
+
+    verifiedDispute = await verifyDisputeTx({
+      txHash,
+      expectedCaller: initiatorWallet,
+      expectedJobId: escrow.onchainJobId,
+    });
   }
 
   // 1. Freeze chat & generate signed referee transcript bundle
@@ -423,15 +651,33 @@ export async function triggerDisputeSelectiveDisclosure({ roomId, initiatorWalle
     reason,
   });
 
-  // 2. Freeze escrow funds (rollback chat freeze if on-chain tx fails)
+  // 2. Freeze/record escrow funds (rollback chat freeze if on-chain tx fails)
   let frozenEscrow;
   try {
-    frozenEscrow = await escrowAdapter.freezeEscrow({
-      escrowId: roomRow.escrow_id,
-      reason: disputeBundle.reason,
-      bundleHash: disputeBundle.attestation.transcriptHash,
-      initiatorWallet,
-    });
+    if (verifiedDispute) {
+      frozenEscrow = escrowAdapter.recordVerifiedDispute({
+        escrowId: roomRow.escrow_id,
+        txHash: verifiedDispute.txHash,
+        reason: disputeBundle.reason,
+        bundleHash: disputeBundle.attestation.transcriptHash,
+      });
+      recordVerifiedTx({
+        txHash: verifiedDispute.txHash,
+        action: 'DISPUTE_ESCROW',
+        chainId: verifiedDispute.chainId,
+        jobId: roomRow.job_id,
+        escrowId: roomRow.escrow_id,
+        onChainJobId: verifiedDispute.onChainJobId,
+        senderWallet: verifiedDispute.senderWallet,
+      });
+    } else {
+      frozenEscrow = await escrowAdapter.freezeEscrow({
+        escrowId: roomRow.escrow_id,
+        reason: disputeBundle.reason,
+        bundleHash: disputeBundle.attestation.transcriptHash,
+        initiatorWallet,
+      });
+    }
   } catch (err) {
     db.prepare(`UPDATE war_rooms SET status = 'ACTIVE', closed_at = NULL WHERE id = ?`).run(roomId);
     db.prepare(`DELETE FROM dispute_bundles WHERE id = ?`).run(disputeBundle.bundleId);

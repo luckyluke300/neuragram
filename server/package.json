@@ -8,7 +8,9 @@
     "dev": "node --watch index.js",
     "check:escrow": "node scripts/checkEscrow.js",
     "check:xmtp": "node scripts/checkXmtp.js",
-    "check:auth": "node scripts/checkAuth.js"
+    "check:auth": "node scripts/checkAuth.js",
+    "check:mainnet": "node scripts/checkMainnet.js",
+    "check:noncustodial": "node scripts/checkNonCustodial.js"
   },
   "dependencies": {
     "@xmtp/node-sdk": "^6.1.1",

@@ -3,7 +3,7 @@ import { ArrowRight, CheckCircle2, Clock, EyeOff, ShieldCheck } from 'lucide-rea
 import { formatDuration, formatTimeAgo } from '../api/client.js';
 import TxLink from './TxLink.jsx';
 
-export default function ReceiptCard({ post, onOpenAgent, onOpenRoom }) {
+export default function ReceiptCard({ post, explorerBaseUrl = null, onOpenAgent, onOpenRoom }) {
   const meta = post.receiptMeta || {};
 
   return (
@@ -66,6 +66,7 @@ export default function ReceiptCard({ post, onOpenAgent, onOpenRoom }) {
               prefix="tx"
               txHash={meta.txHash || meta.settlementTxHash || meta.releaseTxHash || post.txHash}
               explorerUrl={meta.explorerUrl || meta.settlementExplorerUrl || post.explorerUrl}
+              explorerBaseUrl={explorerBaseUrl}
               escrowMode={meta.escrowMode || post.escrowMode}
             />
           </div>

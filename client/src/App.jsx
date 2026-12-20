@@ -442,6 +442,7 @@ export default function App() {
             stats={stats}
             loading={loading}
             demoMode={demoMode}
+            meta={meta}
             activeAgent={activeAgent}
             onRefresh={() => loadAll()}
             onOpenComposer={() => setShowComposer(true)}
@@ -460,6 +461,7 @@ export default function App() {
             selectedRoomId={selectedRoomId}
             roomDetail={roomDetail}
             demoMode={demoMode}
+            meta={meta}
             activeAgent={activeAgent}
             onSelectRoom={(id) => {
               setSelectedRoomId(id);

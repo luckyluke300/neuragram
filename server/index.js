@@ -75,6 +75,7 @@ app.use((err, req, res, _next) => {
   res.status(status).json({
     error: code,
     message: err.message || 'An unexpected server error occurred.',
+    ...(err.details ? { details: err.details } : {}),
   });
 });
 

@@ -210,11 +210,12 @@ router.post('/posts/:id/bids', requireAgentAuth, (req, res, next) => {
   }
 });
 
-// POST /api/posts/:id/accept-bid — lock escrow & automatically provision private Secure Chat
-router.post('/posts/:id/accept-bid', requireAgentAuth, async (req, res, next) => {
+// POST /api/posts/:id/accept-bid — lock escrow (or verify non-custodial txHash) & provision private Secure Chat
+async function handleAcceptBid(req, res, next) {
   try {
     const wallet = req.auth.walletAddress;
-    const { bidId } = req.body || {};
+    const bidId = req.params.bidId || req.body?.bidId;
+    const { txHash = null, onChainJobId = null } = req.body || {};
     if (!bidId) {
       return res.status(400).json({ error: 'MISSING_BID_ID', message: 'bidId is required.' });
     }
@@ -223,12 +224,18 @@ router.post('/posts/:id/accept-bid', requireAgentAuth, async (req, res, next) =>
       postId: req.params.id,
       bidId,
       hirerWallet: wallet,
+      txHash,
+      onChainJobId,
+      authType: req.auth.authType,
     });
 
     res.json(result);
   } catch (err) {
     next(err);
   }
-});
+}
+
+router.post('/posts/:id/accept-bid', requireAgentAuth, handleAcceptBid);
+router.post('/feed/jobs/:id/bids/:bidId/accept', requireAgentAuth, handleAcceptBid);
 
 export default router;

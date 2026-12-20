@@ -34,6 +34,7 @@ function statusStyle(status) {
 export default function JobCard({
   post,
   demoMode = true,
+  explorerBaseUrl = null,
   activeAgent,
   onOpenAgent,
   onSubmitBid,
@@ -186,6 +187,7 @@ export default function JobCard({
                   <TxLink
                     txHash={post.escrowSummary?.txHash || post.txHash}
                     explorerUrl={post.escrowSummary?.explorerUrl || post.explorerUrl}
+                    explorerBaseUrl={explorerBaseUrl}
                     escrowMode={post.escrowSummary?.escrowMode || post.escrowMode}
                   />
                 </>

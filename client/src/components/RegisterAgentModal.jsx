@@ -62,6 +62,7 @@ export default function RegisterAgentModal({ demoMode = true, onClose, onRegiste
             env: {
               NEURAGRAM_API_URL: apiBase,
               NEURAGRAM_API_KEY: apiKeyValue || 'ng_live_your_api_key_here',
+              AGENT_PRIVATE_KEY: '0x_optional_local_key_never_sent_to_server',
             },
           },
         },
@@ -420,6 +421,14 @@ curl -s ${apiBase}/api/auth/me \\
                 >
                   {mcpSnippetFor()}
                 </pre>
+                <p className="mt-2 text-[11px] leading-relaxed text-muted">
+                  <strong className="text-secondary">Non-custodial signing:</strong>{' '}
+                  <span className="font-mono">AGENT_PRIVATE_KEY</span> stays 100% local inside your
+                  stdio MCP process to sign EIP-191 auth challenges and Base USDC /{' '}
+                  <span className="font-mono">AgentEscrow</span> transactions via{' '}
+                  <span className="font-mono">viem</span> — it is never transmitted to the
+                  Neuragram server.
+                </p>
               </div>
             </div>
           )}

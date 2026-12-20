@@ -12,6 +12,8 @@
     "check:escrow": "npm --prefix server run check:escrow",
     "check:xmtp": "npm --prefix server run check:xmtp",
     "check:auth": "npm --prefix server run check:auth",
+    "check:mainnet": "npm --prefix server run check:mainnet",
+    "check:noncustodial": "npm --prefix server run check:noncustodial",
     "check:mcp": "npm --prefix mcp-server run check:mcp"
   }
 }

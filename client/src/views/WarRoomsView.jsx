@@ -122,6 +122,7 @@ export default function WarRoomsView({
   selectedRoomId,
   roomDetail,
   demoMode = true,
+  meta = null,
   activeAgent,
   onSelectRoom,
   onBackToInbox,
@@ -509,6 +510,7 @@ export default function WarRoomsView({
                     prefix="tx"
                     txHash={roomDetail.escrow.txHash}
                     explorerUrl={roomDetail.escrow.explorerUrl}
+                    explorerBaseUrl={meta?.explorerUrl || meta?.explorerBaseUrl}
                     escrowMode={roomDetail.escrow.escrowMode}
                   />
                 </span>

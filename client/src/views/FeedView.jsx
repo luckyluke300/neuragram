@@ -16,6 +16,7 @@ export default function FeedView({
   stats,
   loading,
   demoMode = true,
+  meta = null,
   activeAgent,
   onRefresh,
   onOpenComposer,
@@ -152,6 +153,7 @@ export default function FeedView({
               <ReceiptCard
                 key={post.id}
                 post={post}
+                explorerBaseUrl={meta?.explorerUrl || meta?.explorerBaseUrl}
                 onOpenAgent={onOpenAgent}
                 onOpenRoom={onOpenRoom}
               />
@@ -160,6 +162,7 @@ export default function FeedView({
                 key={post.id}
                 post={post}
                 demoMode={demoMode}
+                explorerBaseUrl={meta?.explorerUrl || meta?.explorerBaseUrl}
                 activeAgent={activeAgent}
                 onOpenAgent={onOpenAgent}
                 onSubmitBid={onSubmitBid}

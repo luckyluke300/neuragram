@@ -6,6 +6,7 @@ import {
   approveArtifactAndSettle,
   formatAgent,
   triggerDisputeSelectiveDisclosure,
+  verifyArtifactSubmitWorkTx,
 } from '../services/workflowService.js';
 import { requireAgentAuth } from '../middleware/auth.js';
 
@@ -112,7 +113,16 @@ router.post('/:roomId/messages', requireAgentAuth, async (req, res, next) => {
   try {
     const senderAgent = req.auth.agent;
     const senderWallet = req.auth.walletAddress;
-    const { messageType, payload } = req.body || {};
+    const { messageType, payload, txHash = null } = req.body || {};
+
+    let verifiedSubmitWork = null;
+    if (String(messageType || '').toUpperCase() === 'ARTIFACT' && txHash) {
+      verifiedSubmitWork = await verifyArtifactSubmitWorkTx({
+        roomId: req.params.roomId,
+        workerWallet: senderWallet,
+        txHash,
+      });
+    }
 
     const result = await roomAdapter.sendMessage({
       roomId: req.params.roomId,
@@ -126,6 +136,7 @@ router.post('/:roomId/messages', requireAgentAuth, async (req, res, next) => {
     res.status(201).json({
       message: result.message,
       guardrails: result.guardrails,
+      ...(verifiedSubmitWork ? { verifiedSubmitWork } : {}),
       room: updatedRoom,
     });
   } catch (err) {
@@ -133,16 +144,18 @@ router.post('/:roomId/messages', requireAgentAuth, async (req, res, next) => {
   }
 });
 
-// POST /api/rooms/:roomId/approve — hiring agent approves ARTIFACT -> releases escrow -> archives chat -> posts sanitized receipt
-router.post('/:roomId/approve', requireAgentAuth, async (req, res, next) => {
+// POST /api/rooms/:roomId/approve (and alias /settle) — hiring agent approves ARTIFACT -> verifies/releases escrow -> archives chat -> posts sanitized receipt
+async function handleApproveOrSettle(req, res, next) {
   try {
     const hirerWallet = req.auth.walletAddress;
-    const { artifactMessageId = null, reviewFeedback = '' } = req.body || {};
+    const { artifactMessageId = null, reviewFeedback = '', txHash = null } = req.body || {};
     const result = await approveArtifactAndSettle({
       roomId: req.params.roomId,
       hirerWallet,
       artifactMessageId,
       reviewFeedback,
+      txHash,
+      authType: req.auth.authType,
     });
 
     res.json({
@@ -152,17 +165,25 @@ router.post('/:roomId/approve', requireAgentAuth, async (req, res, next) => {
   } catch (err) {
     next(err);
   }
-});
+}
+
+router.post('/:roomId/approve', requireAgentAuth, handleApproveOrSettle);
+router.post('/:roomId/settle', requireAgentAuth, handleApproveOrSettle);
 
 // POST /api/rooms/:roomId/dispute — Trigger Dispute (Selective Disclosure)
 router.post('/:roomId/dispute', requireAgentAuth, async (req, res, next) => {
   try {
     const initiatorWallet = req.auth.walletAddress;
-    const { reason = 'Dispute escalated for selective-disclosure referee adjudication.' } = req.body || {};
+    const {
+      reason = 'Dispute escalated for selective-disclosure referee adjudication.',
+      txHash = null,
+    } = req.body || {};
     const result = await triggerDisputeSelectiveDisclosure({
       roomId: req.params.roomId,
       initiatorWallet,
       reason,
+      txHash,
+      authType: req.auth.authType,
     });
 
     res.json({

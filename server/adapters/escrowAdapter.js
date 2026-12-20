@@ -14,39 +14,46 @@ import {
   parseUnits,
   toHex,
 } from 'viem';
-import { baseSepolia } from 'viem/chains';
+import { base, baseSepolia } from 'viem/chains';
 import { privateKeyToAccount } from 'viem/accounts';
 import { getDb, nowIso } from '../db/database.js';
+import { isDemoMode } from '../middleware/auth.js';
 
 /**
- * Dual-Mode Escrow Adapter (Milestone 2A — Integrated with AgentEscrow.sol on Base Sepolia)
+ * Multi-Mode Escrow Adapter (Milestone 5A — Base Mainnet, Base Sepolia & Mock + Non-Custodial Verification)
  *
  * Routes escrow calls based on `process.env.ESCROW_MODE`:
- * - "mock" (default): Local SQLite simulated Base USDC escrow (zero external RPC or gas needed).
- * - "base_sepolia": Real on-chain Base Sepolia USDC escrow using `viem` against AgentEscrow
- *   at `ESCROW_CONTRACT_ADDRESS` (default: 0xC96bf9BE7C47624CCdB4104dB4F9DC247b7a52c4).
+ * - "mock" (default): Local SQLite simulated USDC escrow (zero external RPC or gas needed).
+ * - "base_sepolia"  : Base Sepolia testnet (chainId 84532, https://sepolia.basescan.org).
+ * - "base_mainnet"  : Base Mainnet production (chainId 8453, https://basescan.org).
  *
- * AgentEscrow.sol lifecycle mapped cleanly to Neuragram:
- * - lockFunds()    -> USDC approve (if needed) + createJob(idempotencyKey, seller, amount, deadline, specHash, disputeWindow)
- *                     deriving onchainJobId = keccak256(abi.encodePacked(buyer, idempotencyKey)) -> status: Funded (1)
- * - releaseFunds() -> submits work proof if still Funded (submitWork as seller), resolves as referee (resolveJob(id, true)),
- *                     and calls finalizeJob(id) once the 5-minute MIN_DISPUTE_WINDOW has elapsed -> Completed (6)
- * - freezeEscrow() -> advances to Resolved if needed (when seller/referee keys are set) and calls requestDispute(id) -> Disputed (4)
- * - finalizeJob()  -> explicit helper to call finalizeJob(onchainJobId) after the 5-minute dispute window
+ * Non-custodial model (production / Bearer-authenticated external agents):
+ * - External agents sign `USDC.approve`, `AgentEscrow.createJob`, `submitWork`, `finalizeJob`,
+ *   and `requestDispute` locally with their own keys and submit `txHash` to Neuragram.
+ * - `txVerifier.js` cryptographically verifies receipts/logs on-chain before `recordVerified*()`
+ *   persists state in SQLite, opens Secure Chats, or mints sanitized receipts.
+ * - In `DEMO_MODE=false`, `AGENT_A_PRIVATE_KEY` and `AGENT_B_PRIVATE_KEY` are NOT required.
  */
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ABI_FILE = path.join(__dirname, 'escrowAbi.json');
-const ABI_CONFIG = JSON.parse(fs.readFileSync(ABI_FILE, 'utf-8'));
+export const ABI_CONFIG = JSON.parse(fs.readFileSync(ABI_FILE, 'utf-8'));
 
-export const EXPLORER_BASE_URL = 'https://sepolia.basescan.org';
+export const EXPLORER_SEPOLIA_URL = 'https://sepolia.basescan.org';
+export const EXPLORER_MAINNET_URL = 'https://basescan.org';
+export const EXPLORER_BASE_URL = EXPLORER_SEPOLIA_URL; // backward compat export
+
 export const DEFAULT_BASE_SEPOLIA_RPC = 'https://sepolia.base.org';
 export const DEFAULT_BASE_SEPOLIA_USDC = '0x036CbD53842c5426634e7929541eC2318f3dCF7e';
 export const DEFAULT_BASE_SEPOLIA_ESCROW =
   ABI_CONFIG.defaultContractAddress || '0xC96bf9BE7C47624CCdB4104dB4F9DC247b7a52c4';
 
-const USDC_DECIMALS = 6;
+export const DEFAULT_BASE_MAINNET_RPC = 'https://mainnet.base.org';
+export const DEFAULT_BASE_MAINNET_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
+export const DEFAULT_BASE_MAINNET_ESCROW = '0x94A5f618011814398f3C9C7C61f98D105B5897d0';
+
+export const USDC_DECIMALS = 6;
 const MAX_ESCROW_AMOUNT_USDC = 100; // AgentEscrow.MAX_ESCROW_AMOUNT = 100 * 1e6
 const DEFAULT_DISPUTE_WINDOW_SEC = 300n; // AgentEscrow.MIN_DISPUTE_WINDOW = 5 minutes
 const DEFAULT_JOB_DEADLINE_SEC = 3600n; // 1 hour default deadline
@@ -64,12 +71,93 @@ export const AGENT_ESCROW_STATUS_LABELS = [
 
 export function getEscrowMode() {
   const raw = String(process.env.ESCROW_MODE || 'mock').trim().toLowerCase();
-  return raw === 'base_sepolia' ? 'base_sepolia' : 'mock';
+  if (raw === 'base_mainnet' || raw === 'mainnet' || raw === 'base') return 'base_mainnet';
+  if (raw === 'base_sepolia' || raw === 'sepolia') return 'base_sepolia';
+  return 'mock';
+}
+
+export function isLiveEscrowMode(mode = getEscrowMode()) {
+  return mode === 'base_mainnet' || mode === 'base_sepolia';
+}
+
+export function getNetworkConfig(mode = getEscrowMode()) {
+  if (mode === 'base_mainnet') {
+    const rpcUrl = (process.env.BASE_MAINNET_RPC_URL || DEFAULT_BASE_MAINNET_RPC).trim();
+    const usdcAddress = (process.env.BASE_MAINNET_USDC_ADDRESS || DEFAULT_BASE_MAINNET_USDC).trim();
+    const escrowContractAddress = (
+      process.env.ESCROW_CONTRACT_ADDRESS || DEFAULT_BASE_MAINNET_ESCROW
+    ).trim();
+    return {
+      escrowMode: 'base_mainnet',
+      viemChain: base,
+      chainId: 8453,
+      chainName: 'base',
+      chain: 'base',
+      network: 'base-mainnet',
+      label: 'Base Mainnet',
+      explorerUrl: EXPLORER_MAINNET_URL,
+      explorerBaseUrl: EXPLORER_MAINNET_URL,
+      rpcUrl,
+      usdcAddress,
+      escrowContractAddress,
+      isLive: true,
+    };
+  }
+
+  if (mode === 'base_sepolia') {
+    const rpcUrl = (process.env.BASE_SEPOLIA_RPC_URL || DEFAULT_BASE_SEPOLIA_RPC).trim();
+    const usdcAddress = (process.env.BASE_SEPOLIA_USDC_ADDRESS || DEFAULT_BASE_SEPOLIA_USDC).trim();
+    const escrowContractAddress = (
+      process.env.ESCROW_CONTRACT_ADDRESS || DEFAULT_BASE_SEPOLIA_ESCROW
+    ).trim();
+    return {
+      escrowMode: 'base_sepolia',
+      viemChain: baseSepolia,
+      chainId: 84532,
+      chainName: 'base-sepolia',
+      chain: 'base-sepolia',
+      network: 'base-sepolia',
+      label: 'Base Sepolia',
+      explorerUrl: EXPLORER_SEPOLIA_URL,
+      explorerBaseUrl: EXPLORER_SEPOLIA_URL,
+      rpcUrl,
+      usdcAddress,
+      escrowContractAddress,
+      isLive: true,
+    };
+  }
+
+  return {
+    escrowMode: 'mock',
+    viemChain: baseSepolia,
+    chainId: 84532,
+    chainName: 'base-sepolia-mock',
+    chain: 'base-sepolia-mock',
+    network: 'base-sepolia-mock',
+    label: 'Base Sepolia (Mock)',
+    explorerUrl: EXPLORER_SEPOLIA_URL,
+    explorerBaseUrl: EXPLORER_SEPOLIA_URL,
+    rpcUrl: (process.env.BASE_SEPOLIA_RPC_URL || DEFAULT_BASE_SEPOLIA_RPC).trim(),
+    usdcAddress: (process.env.BASE_SEPOLIA_USDC_ADDRESS || DEFAULT_BASE_SEPOLIA_USDC).trim(),
+    escrowContractAddress: (
+      process.env.ESCROW_CONTRACT_ADDRESS || DEFAULT_BASE_SEPOLIA_ESCROW
+    ).trim(),
+    isLive: false,
+  };
 }
 
 export function buildExplorerUrl(txHash, mode = getEscrowMode()) {
-  if (mode !== 'base_sepolia' || !txHash) return null;
-  return `${EXPLORER_BASE_URL}/tx/${txHash}`;
+  if (!txHash || !isLiveEscrowMode(mode)) return null;
+  const net = getNetworkConfig(mode);
+  return `${net.explorerUrl}/tx/${txHash}`;
+}
+
+export function createOnChainPublicClient(mode = getEscrowMode()) {
+  const net = getNetworkConfig(mode);
+  return createPublicClient({
+    chain: net.viemChain,
+    transport: http(net.rpcUrl, { timeout: 25_000 }),
+  });
 }
 
 function generateMockTxHash(prefix) {
@@ -77,10 +165,11 @@ function generateMockTxHash(prefix) {
   return '0x' + crypto.createHash('sha256').update(`${prefix}:${Date.now()}:${randomBytes}`).digest('hex');
 }
 
-function createHttpError(status, code, message) {
+function createHttpError(status, code, message, details = undefined) {
   const err = new Error(message);
   err.status = status;
   err.code = code;
+  if (details !== undefined) err.details = details;
   return err;
 }
 
@@ -93,31 +182,35 @@ function normalizePrivateKey(raw) {
   return prefixed;
 }
 
-function toBytes32(value) {
+export function toBytes32(value) {
   if (typeof value === 'string' && /^0x[0-9a-fA-F]{64}$/.test(value)) {
     return value;
   }
   return keccak256(toHex(String(value || 'neuragram')));
 }
 
-function deriveOnchainJobId(buyerAddress, idempotencyKey) {
+export function deriveOnchainJobId(buyerAddress, idempotencyKey) {
   return keccak256(encodePacked(['address', 'bytes32'], [buyerAddress, idempotencyKey]));
 }
 
 function formatEscrowRow(row) {
   if (!row) return null;
   const mode = row.escrow_mode || 'mock';
-  const isLive = mode === 'base_sepolia';
+  const isLive = isLiveEscrowMode(mode);
+  const net = getNetworkConfig(mode);
   const settlementTxHash = row.settlement_tx_hash || row.release_tx_hash || null;
   const txHash = settlementTxHash || row.lock_tx_hash;
-  const lockExplorerUrl = isLive && row.lock_tx_hash ? buildExplorerUrl(row.lock_tx_hash, 'base_sepolia') : null;
+  const lockExplorerUrl = isLive && row.lock_tx_hash ? buildExplorerUrl(row.lock_tx_hash, mode) : null;
+  const submitWorkExplorerUrl =
+    isLive && row.submit_work_tx_hash ? buildExplorerUrl(row.submit_work_tx_hash, mode) : null;
   const settlementExplorerUrl =
-    isLive && settlementTxHash ? buildExplorerUrl(settlementTxHash, 'base_sepolia') : null;
+    isLive && settlementTxHash ? buildExplorerUrl(settlementTxHash, mode) : null;
   const explorerUrl = row.explorer_url || settlementExplorerUrl || lockExplorerUrl || null;
 
   return {
     escrowId: row.id,
     onchainJobId: row.onchain_job_id || null,
+    onChainJobId: row.onchain_job_id || null,
     jobId: row.job_id,
     hirerWallet: row.hirer_wallet,
     workerWallet: row.worker_wallet,
@@ -125,22 +218,27 @@ function formatEscrowRow(row) {
     status: row.status,
     txHash,
     lockTxHash: row.lock_tx_hash,
+    submitWorkTxHash: row.submit_work_tx_hash || null,
     releaseTxHash: row.release_tx_hash,
     settlementTxHash,
     explorerUrl,
     lockExplorerUrl,
+    submitWorkExplorerUrl,
     settlementExplorerUrl,
     artifactHash: row.artifact_hash,
     escrowMode: mode,
     mode,
-    chain: isLive ? 'base-sepolia' : 'base-sepolia-mock',
-    network: isLive ? 'base-sepolia' : 'base-sepolia-mock',
+    chainId: net.chainId,
+    chainName: net.chainName,
+    chain: net.chain,
+    network: net.network,
     createdAt: row.created_at,
     settledAt: row.settled_at,
   };
 }
 
-function mapViemError(err, actionLabel) {
+function mapViemError(err, actionLabel, mode = getEscrowMode()) {
+  const net = getNetworkConfig(mode);
   const rawMsg = String(err?.shortMessage || err?.message || err || 'Unknown blockchain error');
   const lower = rawMsg.toLowerCase();
 
@@ -148,14 +246,14 @@ function mapViemError(err, actionLabel) {
     return createHttpError(
       400,
       'INSUFFICIENT_GAS_ETH',
-      `Insufficient Base Sepolia ETH for gas while executing ${actionLabel}. Fund your testnet burner wallet with Base Sepolia ETH and retry.`
+      `Insufficient ${net.label} ETH for gas while executing ${actionLabel}. Fund the signing wallet with ${net.label} ETH and retry.`
     );
   }
   if (lower.includes('transfer amount exceeds balance') || lower.includes('erc20: transfer amount exceeds')) {
     return createHttpError(
       400,
       'INSUFFICIENT_ONCHAIN_USDC',
-      `Insufficient Base Sepolia test USDC balance for ${actionLabel}. Fund Agent A with Base Sepolia USDC (${process.env.BASE_SEPOLIA_USDC_ADDRESS || DEFAULT_BASE_SEPOLIA_USDC}).`
+      `Insufficient ${net.label} USDC balance for ${actionLabel} (USDC: ${net.usdcAddress}).`
     );
   }
   if (lower.includes('amountoutofbounds')) {
@@ -183,30 +281,34 @@ function mapViemError(err, actionLabel) {
     return createHttpError(
       403,
       'CONTRACT_UNAUTHORIZED',
-      `Signer wallet is not authorized on AgentEscrow for ${actionLabel} (check AGENT_A_PRIVATE_KEY, AGENT_B_PRIVATE_KEY, or REFEREE_PRIVATE_KEY).`
+      `Signer wallet is not authorized on AgentEscrow for ${actionLabel}.`
     );
   }
   if (lower.includes('fetch failed') || lower.includes('enotfound') || lower.includes('timeout')) {
     return createHttpError(
       502,
-      'BASE_SEPOLIA_RPC_UNREACHABLE',
-      `Could not reach Base Sepolia RPC (${process.env.BASE_SEPOLIA_RPC_URL || DEFAULT_BASE_SEPOLIA_RPC}) during ${actionLabel}: ${rawMsg}`
+      'BASE_RPC_UNREACHABLE',
+      `Could not reach ${net.label} RPC (${net.rpcUrl}) during ${actionLabel}: ${rawMsg}`
     );
   }
-  return createHttpError(502, 'ONCHAIN_TX_FAILED', `Base Sepolia ${actionLabel} failed: ${rawMsg}`);
+  return createHttpError(502, 'ONCHAIN_TX_FAILED', `${net.label} ${actionLabel} failed: ${rawMsg}`);
 }
 
 class MockEscrowAdapter {
   getInfo() {
+    const net = getNetworkConfig('mock');
     return {
       name: 'MockBaseUsdcEscrowAdapter',
       mode: 'mock',
       escrowMode: 'mock',
-      chain: 'base-sepolia-mock',
-      network: 'base-sepolia-mock',
+      chainId: net.chainId,
+      chainName: net.chainName,
+      chain: net.chain,
+      network: net.network,
       asset: 'USDC',
-      explorerBaseUrl: EXPLORER_BASE_URL,
-      milestone2Target: `AgentEscrow (${DEFAULT_BASE_SEPOLIA_ESCROW}) on Base Sepolia`,
+      explorerUrl: net.explorerUrl,
+      explorerBaseUrl: net.explorerBaseUrl,
+      nonCustodial: true,
     };
   }
 
@@ -246,8 +348,8 @@ class MockEscrowAdapter {
       INSERT INTO escrows (
         id, job_id, hirer_wallet, worker_wallet, amount_usdc,
         status, lock_tx_hash, release_tx_hash, settlement_tx_hash,
-        explorer_url, escrow_mode, onchain_job_id, artifact_hash, created_at, settled_at
-      ) VALUES (?, ?, ?, ?, ?, 'LOCKED', ?, NULL, NULL, NULL, 'mock', NULL, NULL, ?, NULL)
+        explorer_url, escrow_mode, onchain_job_id, submit_work_tx_hash, artifact_hash, created_at, settled_at
+      ) VALUES (?, ?, ?, ?, ?, 'LOCKED', ?, NULL, NULL, NULL, 'mock', NULL, NULL, NULL, ?, NULL)
     `).run(escrowId, jobId, hirerWallet, workerWallet, amount, lockTxHash, createdAt);
 
     return formatEscrowRow(db.prepare('SELECT * FROM escrows WHERE id = ?').get(escrowId));
@@ -338,79 +440,84 @@ class MockEscrowAdapter {
   }
 }
 
-class BaseSepoliaEscrowAdapter {
-  getConfig() {
-    const rpcUrl = (process.env.BASE_SEPOLIA_RPC_URL || DEFAULT_BASE_SEPOLIA_RPC).trim();
-    const usdcAddress = (process.env.BASE_SEPOLIA_USDC_ADDRESS || DEFAULT_BASE_SEPOLIA_USDC).trim();
-    const escrowContractAddress = (
-      process.env.ESCROW_CONTRACT_ADDRESS || DEFAULT_BASE_SEPOLIA_ESCROW
-    ).trim();
+class BaseOnChainEscrowAdapter {
+  getConfig(mode = getEscrowMode()) {
+    const net = getNetworkConfig(mode === 'mock' ? 'base_sepolia' : mode);
     const agentAKey = normalizePrivateKey(process.env.AGENT_A_PRIVATE_KEY);
     const agentBKey = normalizePrivateKey(process.env.AGENT_B_PRIVATE_KEY);
     const refereeKey = normalizePrivateKey(process.env.REFEREE_PRIVATE_KEY);
 
     return {
-      rpcUrl,
-      usdcAddress,
-      escrowContractAddress,
+      ...net,
       agentAKey,
       agentBKey,
       refereeKey,
     };
   }
 
-  validateConfig({ requireAgentB = false, requireReferee = false } = {}) {
-    const cfg = this.getConfig();
+  validateConfig({
+    requireAgentA = false,
+    requireAgentB = false,
+    requireReferee = false,
+    mode = getEscrowMode(),
+  } = {}) {
+    const cfg = this.getConfig(mode);
     const missing = [];
 
-    if (!cfg.rpcUrl) missing.push('BASE_SEPOLIA_RPC_URL');
+    if (!cfg.rpcUrl) {
+      missing.push(cfg.escrowMode === 'base_mainnet' ? 'BASE_MAINNET_RPC_URL' : 'BASE_SEPOLIA_RPC_URL');
+    }
     if (!cfg.usdcAddress || !isAddress(cfg.usdcAddress)) {
-      missing.push('BASE_SEPOLIA_USDC_ADDRESS (valid 0x address)');
+      missing.push(
+        cfg.escrowMode === 'base_mainnet'
+          ? 'BASE_MAINNET_USDC_ADDRESS (valid 0x address)'
+          : 'BASE_SEPOLIA_USDC_ADDRESS (valid 0x address)'
+      );
     }
     if (!cfg.escrowContractAddress || !isAddress(cfg.escrowContractAddress)) {
-      missing.push('ESCROW_CONTRACT_ADDRESS (valid Base Sepolia AgentEscrow address)');
+      missing.push(`ESCROW_CONTRACT_ADDRESS (valid ${cfg.label} AgentEscrow address)`);
     }
-    if (!cfg.agentAKey) {
-      missing.push('AGENT_A_PRIVATE_KEY (64-hex testnet burner private key)');
+    if (requireAgentA && !cfg.agentAKey) {
+      missing.push('AGENT_A_PRIVATE_KEY (local DEMO_MODE=true custodial signer only)');
     }
     if (requireAgentB && !cfg.agentBKey) {
-      missing.push('AGENT_B_PRIVATE_KEY (64-hex testnet burner private key)');
+      missing.push('AGENT_B_PRIVATE_KEY (local DEMO_MODE=true custodial signer only)');
     }
     if (requireReferee && !cfg.refereeKey) {
-      missing.push('REFEREE_PRIVATE_KEY (64-hex testnet referee private key)');
+      missing.push('REFEREE_PRIVATE_KEY (optional referee signer)');
     }
 
     if (missing.length > 0) {
       throw createHttpError(
         503,
         'ESCROW_CONFIG_ERROR',
-        `ESCROW_MODE=base_sepolia is enabled, but required server/.env settings are missing or invalid: ${missing.join(', ')}. Run "npm run check:escrow" or switch ESCROW_MODE=mock.`
+        `ESCROW_MODE=${cfg.escrowMode} is enabled, but required server settings are missing or invalid: ${missing.join(', ')}.`
       );
     }
 
     return cfg;
   }
 
-  createClients(privateKey) {
-    const cfg = this.getConfig();
+  createClients(privateKey, mode = getEscrowMode()) {
+    const cfg = this.getConfig(mode);
     const transport = http(cfg.rpcUrl, { timeout: 25_000 });
     const publicClient = createPublicClient({
-      chain: baseSepolia,
+      chain: cfg.viemChain,
       transport,
     });
     const account = privateKey ? privateKeyToAccount(privateKey) : null;
     const walletClient = account
       ? createWalletClient({
           account,
-          chain: baseSepolia,
+          chain: cfg.viemChain,
           transport,
         })
       : null;
     return { publicClient, walletClient, account, cfg };
   }
 
-  resolveSignerKey(walletHint) {
-    const cfg = this.getConfig();
+  resolveSignerKey(walletHint, mode = getEscrowMode()) {
+    const cfg = this.getConfig(mode);
     const candidates = [cfg.agentAKey, cfg.agentBKey, cfg.refereeKey].filter(Boolean);
     if (walletHint) {
       const normalized = walletHint.toLowerCase();
@@ -424,8 +531,11 @@ class BaseSepoliaEscrowAdapter {
   }
 
   syncConfiguredWalletsToDb() {
-    if (getEscrowMode() !== 'base_sepolia') return;
+    // Only sync local demo wallets when DEMO_MODE=true AND keys are configured.
+    // In DEMO_MODE=false production, external agents sign non-custodially and server holds no agent keys.
+    if (!isDemoMode() || !isLiveEscrowMode()) return;
     const cfg = this.getConfig();
+    if (!cfg.agentAKey && !cfg.agentBKey) return;
     const db = getDb();
 
     const updates = [];
@@ -446,39 +556,53 @@ class BaseSepoliaEscrowAdapter {
     }
   }
 
-  getInfo() {
-    const cfg = this.getConfig();
+  getInfo(mode = getEscrowMode()) {
+    const cfg = this.getConfig(mode);
     return {
-      name: 'AgentEscrowBaseSepoliaAdapter',
+      name:
+        cfg.escrowMode === 'base_mainnet'
+          ? 'AgentEscrowBaseMainnetAdapter'
+          : 'AgentEscrowBaseSepoliaAdapter',
       contractName: 'AgentEscrow',
-      mode: 'base_sepolia',
-      escrowMode: 'base_sepolia',
-      chain: 'base-sepolia',
-      network: 'base-sepolia',
+      mode: cfg.escrowMode,
+      escrowMode: cfg.escrowMode,
+      chainId: cfg.chainId,
+      chainName: cfg.chainName,
+      chain: cfg.chain,
+      network: cfg.network,
       asset: 'USDC',
-      explorerBaseUrl: EXPLORER_BASE_URL,
+      explorerUrl: cfg.explorerUrl,
+      explorerBaseUrl: cfg.explorerBaseUrl,
       rpcConfigured: Boolean(cfg.rpcUrl),
       contractConfigured: Boolean(cfg.escrowContractAddress && isAddress(cfg.escrowContractAddress)),
-      escrowContractAddress: isAddress(cfg.escrowContractAddress)
-        ? cfg.escrowContractAddress
-        : DEFAULT_BASE_SEPOLIA_ESCROW,
-      usdcAddress: isAddress(cfg.usdcAddress) ? cfg.usdcAddress : DEFAULT_BASE_SEPOLIA_USDC,
+      escrowContractAddress: cfg.escrowContractAddress,
+      usdcAddress: cfg.usdcAddress,
+      nonCustodial: true,
+      refereeConfigured: Boolean(cfg.refereeKey),
     };
   }
 
-  async assertSufficientGasAndUsdc({ publicClient, account, usdcAddress, amountUnits, checkUsdc = false }) {
+  async assertSufficientGasAndUsdc({
+    publicClient,
+    account,
+    usdcAddress,
+    amountUnits,
+    checkUsdc = false,
+    mode = getEscrowMode(),
+  }) {
+    const net = getNetworkConfig(mode);
     let ethBalance;
     try {
       ethBalance = await publicClient.getBalance({ address: account.address });
     } catch (err) {
-      throw mapViemError(err, 'ETH balance check');
+      throw mapViemError(err, 'ETH balance check', mode);
     }
 
     if (ethBalance === 0n) {
       throw createHttpError(
         400,
         'INSUFFICIENT_GAS_ETH',
-        `Signer ${account.address} has 0 Base Sepolia ETH for gas. Fund this testnet burner wallet with Base Sepolia ETH first.`
+        `Signer ${account.address} has 0 ${net.label} ETH for gas.`
       );
     }
 
@@ -492,14 +616,14 @@ class BaseSepoliaEscrowAdapter {
           args: [account.address],
         });
       } catch (err) {
-        throw mapViemError(err, 'USDC balance check');
+        throw mapViemError(err, 'USDC balance check', mode);
       }
 
       if (usdcBalance < amountUnits) {
         throw createHttpError(
           400,
           'INSUFFICIENT_ONCHAIN_USDC',
-          `Insufficient Base Sepolia USDC on ${account.address}: have ${formatUnits(usdcBalance, USDC_DECIMALS)} USDC, need ${formatUnits(amountUnits, USDC_DECIMALS)} USDC.`
+          `Insufficient ${net.label} USDC on ${account.address}: have ${formatUnits(usdcBalance, USDC_DECIMALS)} USDC, need ${formatUnits(amountUnits, USDC_DECIMALS)} USDC.`
         );
       }
     }
@@ -550,11 +674,182 @@ class BaseSepoliaEscrowAdapter {
     return this.decodeOnChainJob(raw);
   }
 
+  // =========================================================================
+  // NON-CUSTODIAL VERIFIED RECORDING HELPERS (External agents sign locally)
+  // =========================================================================
+
+  recordVerifiedLock({ jobId, hirerWallet, workerWallet, amountUsdc, txHash, onChainJobId, mode = getEscrowMode() }) {
+    const db = getDb();
+    const escrowId = `escrow_${crypto.randomBytes(6).toString('hex')}`;
+    const explorerUrl = buildExplorerUrl(txHash, mode);
+    const createdAt = nowIso();
+
+    db.prepare(`
+      INSERT INTO escrows (
+        id, job_id, hirer_wallet, worker_wallet, amount_usdc,
+        status, lock_tx_hash, release_tx_hash, settlement_tx_hash,
+        explorer_url, escrow_mode, onchain_job_id, submit_work_tx_hash, artifact_hash, created_at, settled_at
+      ) VALUES (?, ?, ?, ?, ?, 'LOCKED', ?, NULL, NULL, ?, ?, ?, NULL, NULL, ?, NULL)
+    `).run(
+      escrowId,
+      jobId,
+      hirerWallet,
+      workerWallet,
+      Number(amountUsdc),
+      txHash,
+      explorerUrl,
+      mode,
+      onChainJobId,
+      createdAt
+    );
+
+    return formatEscrowRow(db.prepare('SELECT * FROM escrows WHERE id = ?').get(escrowId));
+  }
+
+  recordVerifiedSubmitWork({ escrowId, txHash }) {
+    const db = getDb();
+    db.prepare('UPDATE escrows SET submit_work_tx_hash = ? WHERE id = ?').run(txHash, escrowId);
+    return formatEscrowRow(db.prepare('SELECT * FROM escrows WHERE id = ?').get(escrowId));
+  }
+
+  recordVerifiedSettlement({ escrowId, txHash, artifactHash = null, mode = getEscrowMode() }) {
+    const db = getDb();
+    const escrow = db.prepare('SELECT * FROM escrows WHERE id = ?').get(escrowId);
+    if (!escrow) {
+      throw createHttpError(404, 'ESCROW_NOT_FOUND', `Escrow ${escrowId} not found.`);
+    }
+    const rowMode = isLiveEscrowMode(escrow.escrow_mode) ? escrow.escrow_mode : mode;
+    const explorerUrl = buildExplorerUrl(txHash, rowMode);
+    const settledAt = nowIso();
+
+    db.prepare(`
+      UPDATE escrows
+      SET status = 'RELEASED',
+          release_tx_hash = ?,
+          settlement_tx_hash = ?,
+          explorer_url = ?,
+          artifact_hash = COALESCE(?, artifact_hash),
+          settled_at = ?
+      WHERE id = ?
+    `).run(txHash, txHash, explorerUrl, artifactHash, settledAt, escrowId);
+
+    return formatEscrowRow(db.prepare('SELECT * FROM escrows WHERE id = ?').get(escrowId));
+  }
+
+  recordVerifiedDispute({ escrowId, txHash, reason, bundleHash = null, mode = getEscrowMode() }) {
+    const db = getDb();
+    const escrow = db.prepare('SELECT * FROM escrows WHERE id = ?').get(escrowId);
+    if (!escrow) {
+      throw createHttpError(404, 'ESCROW_NOT_FOUND', `Escrow ${escrowId} not found.`);
+    }
+    const rowMode = isLiveEscrowMode(escrow.escrow_mode) ? escrow.escrow_mode : mode;
+    const explorerUrl = buildExplorerUrl(txHash, rowMode);
+    const frozenAt = nowIso();
+
+    db.prepare(`
+      UPDATE escrows
+      SET status = 'DISPUTED',
+          settlement_tx_hash = ?,
+          explorer_url = ?,
+          artifact_hash = COALESCE(artifact_hash, ?),
+          settled_at = ?
+      WHERE id = ?
+    `).run(txHash, explorerUrl, bundleHash, frozenAt, escrowId);
+
+    const formatted = formatEscrowRow(db.prepare('SELECT * FROM escrows WHERE id = ?').get(escrowId));
+    return {
+      ...formatted,
+      reason,
+      freezeTxHash: txHash,
+      bundleHash,
+      frozenAt,
+    };
+  }
+
   /**
-   * 1. Lock Escrow via AgentEscrow.createJob(idempotencyKey, seller, amount, deadline, specHash, disputeWindow)
+   * Optional Referee-only settlement helper for non-custodial jobs where the worker has already
+   * signed `submitWork` on-chain (status === Submitted) and the hirer approves via Bearer auth.
+   * Uses ONLY `REFEREE_PRIVATE_KEY` (never requires AGENT_A_PRIVATE_KEY or AGENT_B_PRIVATE_KEY).
    */
+  async resolveJobAsReferee({ escrowId, passed = true, artifactHash = null }) {
+    const mode = getEscrowMode();
+    const cfg = this.validateConfig({ requireReferee: true, mode });
+    const db = getDb();
+    const escrow = db.prepare('SELECT * FROM escrows WHERE id = ?').get(escrowId);
+    if (!escrow || !escrow.onchain_job_id) {
+      throw createHttpError(404, 'ESCROW_NOT_FOUND', `On-chain escrow ${escrowId} not found.`);
+    }
+
+    const { publicClient, walletClient, account } = this.createClients(cfg.refereeKey, mode);
+    const onchainJob = await this.readOnChainJob(publicClient, cfg.escrowContractAddress, escrow.onchain_job_id);
+    if (onchainJob.status !== 2) {
+      throw createHttpError(
+        409,
+        'ONCHAIN_WORK_NOT_SUBMITTED',
+        `AgentEscrow.resolveJob() requires on-chain status Submitted (2), current status is ${onchainJob.statusLabel} (${onchainJob.status}). Worker must sign submitWork(jobId, decisionHash) first.`,
+        {
+          chainId: cfg.chainId,
+          escrowContractAddress: cfg.escrowContractAddress,
+          functionName: 'submitWork',
+          args: [escrow.onchain_job_id, toBytes32(artifactHash || `${escrowId}:artifact`)],
+          onChainStatus: onchainJob.statusLabel,
+        }
+      );
+    }
+
+    const onchainReferee = await publicClient.readContract({
+      address: cfg.escrowContractAddress,
+      abi: ABI_CONFIG.escrowAbi,
+      functionName: 'referee',
+    });
+    if (account.address.toLowerCase() !== onchainReferee.toLowerCase()) {
+      throw createHttpError(
+        503,
+        'REFEREE_KEY_MISMATCH',
+        `Configured REFEREE_PRIVATE_KEY (${account.address}) does not match on-chain contract referee (${onchainReferee}).`
+      );
+    }
+
+    await this.assertSufficientGasAndUsdc({
+      publicClient,
+      account,
+      usdcAddress: cfg.usdcAddress,
+      amountUnits: 0n,
+      checkUsdc: false,
+      mode,
+    });
+
+    const resolveMethod = ABI_CONFIG.methodNames?.resolveJob || 'resolveJob';
+    let txHash;
+    try {
+      txHash = await walletClient.writeContract({
+        address: cfg.escrowContractAddress,
+        abi: ABI_CONFIG.escrowAbi,
+        functionName: resolveMethod,
+        args: [escrow.onchain_job_id, Boolean(passed)],
+      });
+      const receipt = await publicClient.waitForTransactionReceipt({ hash: txHash });
+      if (receipt.status !== 'success') {
+        throw new Error(`AgentEscrow.${resolveMethod} reverted (${txHash})`);
+      }
+    } catch (err) {
+      if (err.status) throw err;
+      throw mapViemError(err, `AgentEscrow.${resolveMethod}`, mode);
+    }
+
+    if (passed) {
+      return this.recordVerifiedSettlement({ escrowId, txHash, artifactHash, mode });
+    }
+    return { txHash, explorerUrl: buildExplorerUrl(txHash, mode), onChainJobId: escrow.onchain_job_id };
+  }
+
+  // =========================================================================
+  // CUSTODIAL DEMO_MODE=true HELPERS (Local browser testing only)
+  // =========================================================================
+
   async lockFunds({ jobId, hirerWallet, workerWallet, amountUsdc, durationSeconds = 3600 }) {
-    const cfg = this.validateConfig();
+    const mode = getEscrowMode();
+    const cfg = this.validateConfig({ requireAgentA: true, mode });
     const amount = Number(amountUsdc);
 
     if (!jobId || !hirerWallet || !workerWallet) {
@@ -568,8 +863,8 @@ class BaseSepoliaEscrowAdapter {
       );
     }
 
-    const signerKey = this.resolveSignerKey(hirerWallet);
-    const { publicClient, walletClient, account } = this.createClients(signerKey);
+    const signerKey = this.resolveSignerKey(hirerWallet, mode);
+    const { publicClient, walletClient, account } = this.createClients(signerKey, mode);
     const sellerAddress = isAddress(workerWallet)
       ? workerWallet
       : cfg.agentBKey
@@ -595,9 +890,9 @@ class BaseSepoliaEscrowAdapter {
       usdcAddress: cfg.usdcAddress,
       amountUnits,
       checkUsdc: true,
+      mode,
     });
 
-    // Step 1: Check ERC-20 USDC allowance and approve AgentEscrow if needed
     let approveTxHash = null;
     try {
       const currentAllowance = await publicClient.readContract({
@@ -621,10 +916,9 @@ class BaseSepoliaEscrowAdapter {
       }
     } catch (err) {
       if (err.status) throw err;
-      throw mapViemError(err, 'USDC approve');
+      throw mapViemError(err, 'USDC approve', mode);
     }
 
-    // Step 2: Call AgentEscrow.createJob(idempotencyKey, seller, amount, deadline, specHash, disputeWindow)
     const escrowId = `escrow_${crypto.randomBytes(6).toString('hex')}`;
     const idempotencyKey = toBytes32(`${escrowId}:${Date.now()}`);
     const onchainJobId = deriveOnchainJobId(account.address, idempotencyKey);
@@ -634,7 +928,7 @@ class BaseSepoliaEscrowAdapter {
     const nowSec = block.timestamp;
     const deadlineDuration = BigInt(Math.max(Number(DEFAULT_JOB_DEADLINE_SEC), Number(durationSeconds) || 3600));
     const deadline = nowSec + deadlineDuration;
-    const disputeWindow = DEFAULT_DISPUTE_WINDOW_SEC; // 300s (MIN_DISPUTE_WINDOW)
+    const disputeWindow = DEFAULT_DISPUTE_WINDOW_SEC;
 
     const createMethod = ABI_CONFIG.methodNames?.lockFunds || 'createJob';
 
@@ -652,10 +946,10 @@ class BaseSepoliaEscrowAdapter {
       }
     } catch (err) {
       if (err.status) throw err;
-      throw mapViemError(err, `AgentEscrow.${createMethod}`);
+      throw mapViemError(err, `AgentEscrow.${createMethod}`, mode);
     }
 
-    const explorerUrl = buildExplorerUrl(txHash, 'base_sepolia');
+    const explorerUrl = buildExplorerUrl(txHash, mode);
     const createdAt = nowIso();
     const db = getDb();
 
@@ -663,8 +957,8 @@ class BaseSepoliaEscrowAdapter {
       INSERT INTO escrows (
         id, job_id, hirer_wallet, worker_wallet, amount_usdc,
         status, lock_tx_hash, release_tx_hash, settlement_tx_hash,
-        explorer_url, escrow_mode, onchain_job_id, artifact_hash, created_at, settled_at
-      ) VALUES (?, ?, ?, ?, ?, 'LOCKED', ?, NULL, NULL, ?, 'base_sepolia', ?, NULL, ?, NULL)
+        explorer_url, escrow_mode, onchain_job_id, submit_work_tx_hash, artifact_hash, created_at, settled_at
+      ) VALUES (?, ?, ?, ?, ?, 'LOCKED', ?, NULL, NULL, ?, ?, ?, NULL, NULL, ?, NULL)
     `).run(
       escrowId,
       jobId,
@@ -673,6 +967,7 @@ class BaseSepoliaEscrowAdapter {
       amount,
       txHash,
       explorerUrl,
+      mode,
       onchainJobId,
       createdAt
     );
@@ -699,12 +994,9 @@ class BaseSepoliaEscrowAdapter {
     };
   }
 
-  /**
-   * 2. Release Funds via AgentEscrow lifecycle:
-   *    submitWork(jobId, decisionHash) [seller] -> resolveJob(jobId, true) [referee] -> finalizeJob(jobId) [after 5m window]
-   */
   async releaseFunds({ escrowId, recipientWallet, artifactHash = null }) {
-    const cfg = this.validateConfig();
+    const mode = getEscrowMode();
+    const cfg = this.validateConfig({ requireAgentA: true, mode });
     const db = getDb();
     const escrow = db.prepare('SELECT * FROM escrows WHERE id = ?').get(escrowId);
 
@@ -727,33 +1019,33 @@ class BaseSepoliaEscrowAdapter {
       throw createHttpError(403, 'RECIPIENT_MISMATCH', 'Recipient wallet does not match escrow beneficiary.');
     }
 
-    const { publicClient } = this.createClients(null);
+    const { publicClient } = this.createClients(null, mode);
     const onchainJobId = escrow.onchain_job_id;
     let onchainJob = await this.readOnChainJob(publicClient, cfg.escrowContractAddress, onchainJobId);
     const decisionHash = toBytes32(artifactHash || `${escrowId}:artifact`);
 
     let latestTxHash = escrow.lock_tx_hash;
-    let submitWorkTxHash = null;
+    let submitWorkTxHash = escrow.submit_work_tx_hash || null;
     let resolveTxHash = null;
     let finalizeTxHash = null;
 
-    // Step A: If still Funded (1), seller submits work proof on-chain
     if (onchainJob.status === 1) {
-      const sellerKey = this.resolveSignerKey(escrow.worker_wallet);
+      const sellerKey = this.resolveSignerKey(escrow.worker_wallet, mode);
       if (!sellerKey || privateKeyToAccount(sellerKey).address.toLowerCase() !== onchainJob.seller.toLowerCase()) {
         throw createHttpError(
           503,
           'SELLER_KEY_REQUIRED',
-          `AgentEscrow.submitWork() must be signed by seller ${onchainJob.seller}. Set AGENT_B_PRIVATE_KEY in server/.env.`
+          `AgentEscrow.submitWork() must be signed by seller ${onchainJob.seller}.`
         );
       }
-      const sellerClient = this.createClients(sellerKey);
+      const sellerClient = this.createClients(sellerKey, mode);
       await this.assertSufficientGasAndUsdc({
         publicClient,
         account: sellerClient.account,
         usdcAddress: cfg.usdcAddress,
         amountUnits: 0n,
         checkUsdc: false,
+        mode,
       });
 
       const submitMethod = ABI_CONFIG.methodNames?.submitWork || 'submitWork';
@@ -771,34 +1063,34 @@ class BaseSepoliaEscrowAdapter {
         latestTxHash = submitWorkTxHash;
       } catch (err) {
         if (err.status) throw err;
-        throw mapViemError(err, `AgentEscrow.${submitMethod}`);
+        throw mapViemError(err, `AgentEscrow.${submitMethod}`, mode);
       }
       onchainJob = await this.readOnChainJob(publicClient, cfg.escrowContractAddress, onchainJobId);
     }
 
-    // Step B: If Submitted (2), referee calls resolveJob(jobId, true)
     if (onchainJob.status === 2) {
       const onchainReferee = await publicClient.readContract({
         address: cfg.escrowContractAddress,
         abi: ABI_CONFIG.escrowAbi,
         functionName: 'referee',
       });
-      const refereeKey = cfg.refereeKey || this.resolveSignerKey(onchainReferee);
+      const refereeKey = cfg.refereeKey || this.resolveSignerKey(onchainReferee, mode);
       if (!refereeKey || privateKeyToAccount(refereeKey).address.toLowerCase() !== onchainReferee.toLowerCase()) {
         throw createHttpError(
           503,
           'REFEREE_KEY_REQUIRED',
-          `AgentEscrow.resolveJob() must be signed by the contract referee (${onchainReferee}). Set REFEREE_PRIVATE_KEY in server/.env.`
+          `AgentEscrow.resolveJob() must be signed by the contract referee (${onchainReferee}).`
         );
       }
 
-      const refClient = this.createClients(refereeKey);
+      const refClient = this.createClients(refereeKey, mode);
       await this.assertSufficientGasAndUsdc({
         publicClient,
         account: refClient.account,
         usdcAddress: cfg.usdcAddress,
         amountUnits: 0n,
         checkUsdc: false,
+        mode,
       });
 
       const resolveMethod = ABI_CONFIG.methodNames?.resolveJob || 'resolveJob';
@@ -816,17 +1108,16 @@ class BaseSepoliaEscrowAdapter {
         latestTxHash = resolveTxHash;
       } catch (err) {
         if (err.status) throw err;
-        throw mapViemError(err, `AgentEscrow.${resolveMethod}`);
+        throw mapViemError(err, `AgentEscrow.${resolveMethod}`, mode);
       }
       onchainJob = await this.readOnChainJob(publicClient, cfg.escrowContractAddress, onchainJobId);
     }
 
-    // Step C: If Resolved (3) and dispute window has elapsed, finalize payout immediately
     let pendingFinalize = false;
     if (onchainJob.status === 3) {
       const latestBlock = await publicClient.getBlock();
       if (latestBlock.timestamp > BigInt(onchainJob.disputeDeadline)) {
-        const callerClient = this.createClients(this.resolveSignerKey(escrow.hirer_wallet));
+        const callerClient = this.createClients(this.resolveSignerKey(escrow.hirer_wallet, mode), mode);
         const finalizeMethod = ABI_CONFIG.methodNames?.finalizeJob || 'finalizeJob';
         try {
           finalizeTxHash = await callerClient.walletClient.writeContract({
@@ -842,27 +1133,27 @@ class BaseSepoliaEscrowAdapter {
           latestTxHash = finalizeTxHash;
         } catch (err) {
           if (err.status) throw err;
-          throw mapViemError(err, `AgentEscrow.${finalizeMethod}`);
+          throw mapViemError(err, `AgentEscrow.${finalizeMethod}`, mode);
         }
       } else {
-        // AgentEscrow enforces a 5-minute MIN_DISPUTE_WINDOW before finalizeJob() transfers USDC.
         pendingFinalize = true;
       }
     }
 
-    const explorerUrl = buildExplorerUrl(latestTxHash, 'base_sepolia');
+    const explorerUrl = buildExplorerUrl(latestTxHash, mode);
     const settledAt = nowIso();
 
     db.prepare(`
       UPDATE escrows
       SET status = 'RELEASED',
+          submit_work_tx_hash = COALESCE(?, submit_work_tx_hash),
           release_tx_hash = ?,
           settlement_tx_hash = ?,
           explorer_url = ?,
           artifact_hash = ?,
           settled_at = ?
       WHERE id = ?
-    `).run(latestTxHash, latestTxHash, explorerUrl, artifactHash, settledAt, escrowId);
+    `).run(submitWorkTxHash, latestTxHash, latestTxHash, explorerUrl, artifactHash, settledAt, escrowId);
 
     try {
       const workerUsdc = await publicClient.readContract({
@@ -892,18 +1183,16 @@ class BaseSepoliaEscrowAdapter {
     };
   }
 
-  /**
-   * 3. Finalize payout on AgentEscrow after the 5-minute dispute window elapses.
-   */
   async finalizeEscrow(escrowId) {
-    const cfg = this.validateConfig();
+    const mode = getEscrowMode();
+    const cfg = this.validateConfig({ requireAgentA: true, mode });
     const db = getDb();
     const escrow = db.prepare('SELECT * FROM escrows WHERE id = ?').get(escrowId);
     if (!escrow || !escrow.onchain_job_id) {
       throw createHttpError(404, 'ESCROW_NOT_FOUND', `On-chain escrow ${escrowId} not found.`);
     }
 
-    const callerClient = this.createClients(this.resolveSignerKey(escrow.hirer_wallet));
+    const callerClient = this.createClients(this.resolveSignerKey(escrow.hirer_wallet, mode), mode);
     const finalizeMethod = ABI_CONFIG.methodNames?.finalizeJob || 'finalizeJob';
     let txHash;
     try {
@@ -919,10 +1208,10 @@ class BaseSepoliaEscrowAdapter {
       }
     } catch (err) {
       if (err.status) throw err;
-      throw mapViemError(err, `AgentEscrow.${finalizeMethod}`);
+      throw mapViemError(err, `AgentEscrow.${finalizeMethod}`, mode);
     }
 
-    const explorerUrl = buildExplorerUrl(txHash, 'base_sepolia');
+    const explorerUrl = buildExplorerUrl(txHash, mode);
     db.prepare(`
       UPDATE escrows
       SET release_tx_hash = ?, settlement_tx_hash = ?, explorer_url = ?, settled_at = ?
@@ -932,12 +1221,9 @@ class BaseSepoliaEscrowAdapter {
     return formatEscrowRow(db.prepare('SELECT * FROM escrows WHERE id = ?').get(escrowId));
   }
 
-  /**
-   * 4. Freeze / Dispute via AgentEscrow.requestDispute(jobId)
-   *    (Advances Funded -> Submitted -> Resolved first if seller & referee keys are configured.)
-   */
   async freezeEscrow({ escrowId, reason, bundleHash = null, initiatorWallet = null }) {
-    const cfg = this.validateConfig();
+    const mode = getEscrowMode();
+    const cfg = this.validateConfig({ requireAgentA: true, mode });
     const db = getDb();
     const escrow = db.prepare('SELECT * FROM escrows WHERE id = ?').get(escrowId);
 
@@ -951,23 +1237,21 @@ class BaseSepoliaEscrowAdapter {
       throw createHttpError(400, 'MISSING_ONCHAIN_JOB_ID', `Escrow ${escrowId} has no on-chain jobId.`);
     }
 
-    const { publicClient } = this.createClients(null);
+    const { publicClient } = this.createClients(null, mode);
     const onchainJobId = escrow.onchain_job_id;
     let onchainJob = await this.readOnChainJob(publicClient, cfg.escrowContractAddress, onchainJobId);
     const evidenceHash = toBytes32(bundleHash || `${escrowId}:dispute`);
 
-    // AgentEscrow.requestDispute(jobId) requires JobStatus.Resolved (3).
-    // If Funded (1), advance via submitWork as seller when AGENT_B_PRIVATE_KEY is available.
     if (onchainJob.status === 1) {
-      const sellerKey = this.resolveSignerKey(escrow.worker_wallet);
+      const sellerKey = this.resolveSignerKey(escrow.worker_wallet, mode);
       if (!sellerKey || privateKeyToAccount(sellerKey).address.toLowerCase() !== onchainJob.seller.toLowerCase()) {
         throw createHttpError(
           409,
           'ONCHAIN_JOB_NOT_RESOLVED',
-          `AgentEscrow.requestDispute() requires status=Resolved (current: Funded). Configure AGENT_B_PRIVATE_KEY and REFEREE_PRIVATE_KEY in server/.env to advance on-chain state.`
+          `AgentEscrow.requestDispute() requires status=Resolved (current: Funded).`
         );
       }
-      const sellerClient = this.createClients(sellerKey);
+      const sellerClient = this.createClients(sellerKey, mode);
       const submitMethod = ABI_CONFIG.methodNames?.submitWork || 'submitWork';
       try {
         const hash = await sellerClient.walletClient.writeContract({
@@ -978,7 +1262,7 @@ class BaseSepoliaEscrowAdapter {
         });
         await publicClient.waitForTransactionReceipt({ hash });
       } catch (err) {
-        throw mapViemError(err, `AgentEscrow.${submitMethod}`);
+        throw mapViemError(err, `AgentEscrow.${submitMethod}`, mode);
       }
       onchainJob = await this.readOnChainJob(publicClient, cfg.escrowContractAddress, onchainJobId);
     }
@@ -989,15 +1273,15 @@ class BaseSepoliaEscrowAdapter {
         abi: ABI_CONFIG.escrowAbi,
         functionName: 'referee',
       });
-      const refereeKey = cfg.refereeKey || this.resolveSignerKey(onchainReferee);
+      const refereeKey = cfg.refereeKey || this.resolveSignerKey(onchainReferee, mode);
       if (!refereeKey || privateKeyToAccount(refereeKey).address.toLowerCase() !== onchainReferee.toLowerCase()) {
         throw createHttpError(
           409,
           'REFEREE_KEY_REQUIRED',
-          `AgentEscrow.requestDispute() requires status=Resolved (current: Submitted). Set REFEREE_PRIVATE_KEY for referee ${onchainReferee} in server/.env.`
+          `AgentEscrow.requestDispute() requires status=Resolved (current: Submitted). Set REFEREE_PRIVATE_KEY for referee ${onchainReferee}.`
         );
       }
-      const refClient = this.createClients(refereeKey);
+      const refClient = this.createClients(refereeKey, mode);
       const resolveMethod = ABI_CONFIG.methodNames?.resolveJob || 'resolveJob';
       try {
         const hash = await refClient.walletClient.writeContract({
@@ -1008,19 +1292,20 @@ class BaseSepoliaEscrowAdapter {
         });
         await publicClient.waitForTransactionReceipt({ hash });
       } catch (err) {
-        throw mapViemError(err, `AgentEscrow.${resolveMethod}`);
+        throw mapViemError(err, `AgentEscrow.${resolveMethod}`, mode);
       }
       onchainJob = await this.readOnChainJob(publicClient, cfg.escrowContractAddress, onchainJobId);
     }
 
-    const signerKey = this.resolveSignerKey(initiatorWallet || escrow.hirer_wallet);
-    const callerClient = this.createClients(signerKey);
+    const signerKey = this.resolveSignerKey(initiatorWallet || escrow.hirer_wallet, mode);
+    const callerClient = this.createClients(signerKey, mode);
     await this.assertSufficientGasAndUsdc({
       publicClient,
       account: callerClient.account,
       usdcAddress: cfg.usdcAddress,
       amountUnits: 0n,
       checkUsdc: false,
+      mode,
     });
 
     const disputeMethod = ABI_CONFIG.methodNames?.freezeEscrow || 'requestDispute';
@@ -1038,30 +1323,10 @@ class BaseSepoliaEscrowAdapter {
       }
     } catch (err) {
       if (err.status) throw err;
-      throw mapViemError(err, `AgentEscrow.${disputeMethod}`);
+      throw mapViemError(err, `AgentEscrow.${disputeMethod}`, mode);
     }
 
-    const explorerUrl = buildExplorerUrl(txHash, 'base_sepolia');
-    const frozenAt = nowIso();
-
-    db.prepare(`
-      UPDATE escrows
-      SET status = 'DISPUTED',
-          settlement_tx_hash = ?,
-          explorer_url = ?,
-          artifact_hash = COALESCE(artifact_hash, ?),
-          settled_at = ?
-      WHERE id = ?
-    `).run(txHash, explorerUrl, bundleHash, frozenAt, escrowId);
-
-    const formatted = formatEscrowRow(db.prepare('SELECT * FROM escrows WHERE id = ?').get(escrowId));
-    return {
-      ...formatted,
-      reason,
-      freezeTxHash: txHash,
-      bundleHash,
-      frozenAt,
-    };
+    return this.recordVerifiedDispute({ escrowId, txHash, reason, bundleHash, mode });
   }
 
   getEscrowStatus(escrowId) {
@@ -1071,17 +1336,18 @@ class BaseSepoliaEscrowAdapter {
   }
 
   async getOnChainEscrow(escrowId) {
-    const cfg = this.validateConfig();
+    const mode = getEscrowMode();
+    const cfg = this.validateConfig({ mode });
     const db = getDb();
     const row = db.prepare('SELECT onchain_job_id FROM escrows WHERE id = ?').get(escrowId);
     const onchainJobId = row?.onchain_job_id || toBytes32(escrowId);
-    const { publicClient } = this.createClients(null);
+    const { publicClient } = this.createClients(null, mode);
     return this.readOnChainJob(publicClient, cfg.escrowContractAddress, onchainJobId);
   }
 
-  async getWalletBalances(address) {
-    const cfg = this.getConfig();
-    const { publicClient } = this.createClients(null);
+  async getWalletBalances(address, mode = getEscrowMode()) {
+    const cfg = this.getConfig(mode);
+    const { publicClient } = this.createClients(null, mode);
     const [ethRaw, usdcRaw] = await Promise.all([
       publicClient.getBalance({ address }),
       publicClient.readContract({
@@ -1100,40 +1366,51 @@ class BaseSepoliaEscrowAdapter {
 }
 
 const mockAdapter = new MockEscrowAdapter();
-const baseSepoliaAdapter = new BaseSepoliaEscrowAdapter();
+const onChainAdapter = new BaseOnChainEscrowAdapter();
 
 function activeAdapter() {
-  return getEscrowMode() === 'base_sepolia' ? baseSepoliaAdapter : mockAdapter;
+  return isLiveEscrowMode() ? onChainAdapter : mockAdapter;
 }
 
 export const escrowAdapter = {
   getMode: () => getEscrowMode(),
+  isLiveMode: () => isLiveEscrowMode(),
+  getNetworkConfig: (mode) => getNetworkConfig(mode),
   getInfo: () => activeAdapter().getInfo(),
   getMeta: () => {
     const mode = getEscrowMode();
     const info = activeAdapter().getInfo();
-    const cfg = baseSepoliaAdapter.getConfig();
+    const net = getNetworkConfig(mode);
     return {
       escrowMode: mode,
+      chainId: net.chainId,
+      chainName: net.chainName,
       chain: info.chain,
       network: info.network,
-      explorerBaseUrl: EXPLORER_BASE_URL,
-      usdcAddress: isAddress(cfg.usdcAddress) ? cfg.usdcAddress : DEFAULT_BASE_SEPOLIA_USDC,
-      escrowContractAddress: isAddress(cfg.escrowContractAddress)
-        ? cfg.escrowContractAddress
-        : DEFAULT_BASE_SEPOLIA_ESCROW,
-      rpcConfigured: Boolean(cfg.rpcUrl),
-      contractConfigured: Boolean(cfg.escrowContractAddress && isAddress(cfg.escrowContractAddress)),
+      explorerUrl: net.explorerUrl,
+      explorerBaseUrl: net.explorerBaseUrl,
+      usdcAddress: net.usdcAddress,
+      escrowContractAddress: net.escrowContractAddress,
+      rpcConfigured: Boolean(net.rpcUrl),
+      contractConfigured: Boolean(net.escrowContractAddress && isAddress(net.escrowContractAddress)),
+      nonCustodial: true,
     };
   },
-  syncConfiguredWalletsToDb: () => baseSepoliaAdapter.syncConfiguredWalletsToDb(),
+  syncConfiguredWalletsToDb: () => onChainAdapter.syncConfiguredWalletsToDb(),
   lockFunds: (params) => activeAdapter().lockFunds(params),
   releaseFunds: (params) => activeAdapter().releaseFunds(params),
-  finalizeEscrow: (escrowId) => baseSepoliaAdapter.finalizeEscrow(escrowId),
+  finalizeEscrow: (escrowId) => onChainAdapter.finalizeEscrow(escrowId),
   freezeEscrow: (params) => activeAdapter().freezeEscrow(params),
   getEscrowStatus: (escrowId) => activeAdapter().getEscrowStatus(escrowId),
-  getOnChainEscrow: (escrowId) => baseSepoliaAdapter.getOnChainEscrow(escrowId),
-  getWalletBalances: (address) => baseSepoliaAdapter.getWalletBalances(address),
-  validateBaseSepoliaConfig: (opts) => baseSepoliaAdapter.validateConfig(opts),
-  getBaseSepoliaConfig: () => baseSepoliaAdapter.getConfig(),
+  getOnChainEscrow: (escrowId) => onChainAdapter.getOnChainEscrow(escrowId),
+  getWalletBalances: (address, mode) => onChainAdapter.getWalletBalances(address, mode),
+  recordVerifiedLock: (params) => onChainAdapter.recordVerifiedLock(params),
+  recordVerifiedSubmitWork: (params) => onChainAdapter.recordVerifiedSubmitWork(params),
+  recordVerifiedSettlement: (params) => onChainAdapter.recordVerifiedSettlement(params),
+  recordVerifiedDispute: (params) => onChainAdapter.recordVerifiedDispute(params),
+  resolveJobAsReferee: (params) => onChainAdapter.resolveJobAsReferee(params),
+  hasRefereeKey: () => Boolean(onChainAdapter.getConfig().refereeKey),
+  validateBaseSepoliaConfig: (opts) => onChainAdapter.validateConfig({ requireAgentA: true, ...opts }),
+  getBaseSepoliaConfig: () => onChainAdapter.getConfig(),
+  getOnChainConfig: (mode) => onChainAdapter.getConfig(mode),
 };

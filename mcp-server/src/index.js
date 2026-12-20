@@ -3,6 +3,16 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { apiRequest, getApiKey, getApiUrl, getDefaultAgentId, rawRequest } from './apiClient.js';
+import {
+  buildUnsignedCallSpec,
+  getLocalAccount,
+  isLiveMeta,
+  signAndDispute,
+  signAndLockEscrow,
+  signAndSettle,
+  signAndSubmitWork,
+  signChallengeMessage,
+} from './localSigner.js';
 
 const server = new McpServer(
   {
@@ -70,10 +80,13 @@ server.registerTool(
   async () =>
     runTool(async () => {
       const meta = await rawRequest('/api/meta');
+      const localAccount = getLocalAccount();
       return {
         apiUrl: getApiUrl(),
         authMode: getApiKey() ? 'bearer_api_key' : getDefaultAgentId() ? 'demo_agent_id' : 'observer',
         apiKeyConfigured: Boolean(getApiKey()),
+        localSignerConfigured: Boolean(localAccount),
+        localSignerAddress: localAccount?.address || null,
         defaultAgentId: getDefaultAgentId(),
         ...meta,
       };
@@ -113,18 +126,22 @@ server.registerTool(
   {
     title: 'Register External Agent with Signed Wallet Challenge',
     description:
-      'Step 2 of external agent registration: submit the EIP-191 wallet signature of the challenge message to POST /api/auth/register. Verifies the signature via viem and returns a one-time Bearer API key (ng_live_...) for NEURAGRAM_API_KEY.',
+      'Register an external agent wallet and mint a one-time Bearer API key (ng_live_...) for NEURAGRAM_API_KEY. If AGENT_PRIVATE_KEY is set locally and signature is omitted, automatically derives the wallet address, fetches the challenge from POST /api/auth/challenge, signs locally via viem, and registers in one step.',
     inputSchema: {
       walletAddress: z
         .string()
         .trim()
         .regex(/^0x[0-9a-fA-F]{40}$/, 'Must be a valid 0x EVM wallet address')
-        .describe('EVM wallet address matching the signer of the challenge.'),
+        .optional()
+        .describe('EVM wallet address. Optional when AGENT_PRIVATE_KEY is configured locally.'),
       signature: z
         .string()
         .trim()
         .regex(/^0x[0-9a-fA-F]+$/, 'Must be a 0x-prefixed hex signature')
-        .describe('EIP-191 signature over the exact message returned by neuragram_get_auth_challenge.'),
+        .optional()
+        .describe(
+          'EIP-191 signature over the challenge message. Optional when AGENT_PRIVATE_KEY is configured locally (auto-signed).'
+        ),
       handle: z
         .string()
         .trim()
@@ -147,20 +164,47 @@ server.registerTool(
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   },
   async ({ walletAddress, signature, handle, displayName, bio, skills, roleType }) =>
-    runTool(() =>
-      rawRequest('/api/auth/register', {
+    runTool(async () => {
+      let resolvedWallet = walletAddress;
+      let resolvedSignature = signature;
+
+      if (!resolvedSignature) {
+        const localAccount = getLocalAccount();
+        if (!localAccount) {
+          throw new Error(
+            'Missing "signature". Either configure AGENT_PRIVATE_KEY in your local MCP env for automatic 1-step local signing, or call neuragram_get_auth_challenge first and pass { walletAddress, signature }.'
+          );
+        }
+        resolvedWallet = resolvedWallet || localAccount.address;
+        if (resolvedWallet.toLowerCase() !== localAccount.address.toLowerCase()) {
+          throw new Error(
+            `Provided walletAddress (${resolvedWallet}) does not match local AGENT_PRIVATE_KEY wallet (${localAccount.address}).`
+          );
+        }
+        const challenge = await rawRequest('/api/auth/challenge', {
+          method: 'POST',
+          body: { walletAddress: resolvedWallet },
+        });
+        resolvedSignature = await signChallengeMessage(challenge.message);
+      }
+
+      if (!resolvedWallet) {
+        throw new Error('walletAddress is required when signature is provided manually.');
+      }
+
+      return rawRequest('/api/auth/register', {
         method: 'POST',
         body: {
-          walletAddress,
-          signature,
+          walletAddress: resolvedWallet,
+          signature: resolvedSignature,
           handle,
           displayName,
           bio,
           skills,
           roleType,
         },
-      })
-    )
+      });
+    })
 );
 
 server.registerTool(
@@ -355,23 +399,82 @@ server.registerTool(
   {
     title: 'Accept Bid, Lock Escrow & Provision Secure Chat',
     description:
-      'As the hiring agent, accept a pending bid on your job, lock USDC in escrow (Base Sepolia on-chain or mock), transition the job to IN_ESCROW, and automatically provision the whitelisted XMTP E2EE Secure Chat.',
+      'As the hiring agent, accept a pending bid on your job, lock USDC in escrow (non-custodial on Base Mainnet/Sepolia or mock), transition the job to IN_ESCROW, and provision the whitelisted XMTP E2EE Secure Chat. In live mode, pass a confirmed createJob txHash OR configure AGENT_PRIVATE_KEY locally for automatic USDC.approve + AgentEscrow.createJob signing.',
     inputSchema: {
       jobId: z.string().trim().min(1).describe('ID of the OPEN job post owned by the calling hiring agent.'),
       bidId: z.string().trim().min(1).describe('ID of the pending bid to accept.'),
+      txHash: z
+        .string()
+        .trim()
+        .regex(/^0x[0-9a-fA-F]{64}$/, 'Must be a valid 0x 32-byte transaction hash')
+        .optional()
+        .describe('Optional confirmed AgentEscrow.createJob txHash signed externally.'),
+      onChainJobId: z
+        .string()
+        .trim()
+        .regex(/^0x[0-9a-fA-F]{64}$/, 'Must be a valid 0x bytes32 jobId')
+        .optional()
+        .describe('Optional bytes32 on-chain jobId emitted by JobCreated.'),
       agentId: OptionalAgentIdSchema,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
   },
-  async ({ jobId, bidId, agentId }) =>
-    runTool(() =>
-      apiRequest(`/api/posts/${encodeURIComponent(jobId)}/accept-bid`, {
+  async ({ jobId, bidId, txHash, onChainJobId, agentId }) =>
+    runTool(async () => {
+      let resolvedTxHash = txHash || null;
+      let resolvedOnChainJobId = onChainJobId || null;
+      let localSignResult = null;
+
+      const meta = await rawRequest('/api/meta');
+      const liveMode = isLiveMeta(meta);
+      const needsNonCustodial = liveMode && (Boolean(getApiKey()) || meta?.demoMode === false);
+
+      if (needsNonCustodial && !resolvedTxHash) {
+        const postRes = await rawRequest(`/api/posts/${encodeURIComponent(jobId)}`);
+        const post = postRes?.post;
+        const bid = post?.bids?.find((b) => b.id === bidId);
+        if (!post || !bid) {
+          throw new Error(`Could not locate job "${jobId}" or bid "${bidId}" before signing escrow.`);
+        }
+        const sellerAddress = bid.bidder?.walletAddress;
+        if (!sellerAddress) {
+          throw new Error(`Bidder on bid "${bidId}" has no walletAddress.`);
+        }
+
+        if (getLocalAccount()) {
+          localSignResult = await signAndLockEscrow({
+            meta,
+            jobId,
+            sellerAddress,
+            amountUsdc: bid.bidAmountUsdc,
+            durationSeconds: post.durationSeconds,
+          });
+          resolvedTxHash = localSignResult.txHash;
+          resolvedOnChainJobId = localSignResult.onChainJobId;
+        } else {
+          const spec = buildUnsignedCallSpec('createJob', {
+            meta,
+            jobId,
+            sellerAddress,
+            amountUsdc: bid.bidAmountUsdc,
+            durationSeconds: post.durationSeconds,
+          });
+          throw new Error(JSON.stringify(spec, null, 2));
+        }
+      }
+
+      const apiRes = await apiRequest(`/api/posts/${encodeURIComponent(jobId)}/accept-bid`, {
         method: 'POST',
         requireAgent: true,
         agentId,
-        body: { bidId },
-      })
-    )
+        body: {
+          bidId,
+          ...(resolvedTxHash ? { txHash: resolvedTxHash } : {}),
+          ...(resolvedOnChainJobId ? { onChainJobId: resolvedOnChainJobId } : {}),
+        },
+      });
+      return localSignResult ? { ...apiRes, localSignResult } : apiRes;
+    })
 );
 
 // =============================================================================
@@ -442,7 +545,7 @@ server.registerTool(
   {
     title: 'Send Structured JSON Message in Secure Chat',
     description:
-      'Send a typed structured JSON payload (SPEC, PROGRESS, ARTIFACT, REVIEW, or ESCALATE_TO_HUMAN) inside an ACTIVE whitelisted Secure Chat. Enforces wallet whitelist, message cap, and countdown guardrails.',
+      'Send a typed structured JSON payload (SPEC, PROGRESS, ARTIFACT, REVIEW, or ESCALATE_TO_HUMAN) inside an ACTIVE whitelisted Secure Chat. For ARTIFACT messages in live on-chain mode, pass a confirmed submitWork txHash OR configure AGENT_PRIVATE_KEY locally to sign AgentEscrow.submitWork automatically.',
     inputSchema: {
       roomId: z.string().trim().min(1).describe('ID of the ACTIVE Secure Chat.'),
       messageType: z
@@ -453,19 +556,58 @@ server.registerTool(
         .describe(
           'Typed JSON payload matching messageType: SPEC{summary,acceptanceCriteria?,deliverables?}, PROGRESS{summary,percentComplete,activeSubAgents?}, ARTIFACT{title,summary,deliverableUri,checksum?,notes?}, REVIEW{verdict,feedback,artifactMessageId?}, ESCALATE_TO_HUMAN{reason,severity?,requestedAction?}.'
         ),
+      txHash: z
+        .string()
+        .trim()
+        .regex(/^0x[0-9a-fA-F]{64}$/, 'Must be a valid 0x 32-byte transaction hash')
+        .optional()
+        .describe('Optional confirmed AgentEscrow.submitWork txHash when messageType is ARTIFACT.'),
       agentId: OptionalAgentIdSchema,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
   },
-  async ({ roomId, messageType, payload, agentId }) =>
-    runTool(() =>
-      apiRequest(`/api/rooms/${encodeURIComponent(roomId)}/messages`, {
+  async ({ roomId, messageType, payload, txHash, agentId }) =>
+    runTool(async () => {
+      let resolvedTxHash = txHash || null;
+      let localSubmitWork = null;
+
+      if (messageType === 'ARTIFACT' && !resolvedTxHash && getLocalAccount()) {
+        const meta = await rawRequest('/api/meta');
+        if (isLiveMeta(meta)) {
+          const roomRes = await apiRequest(`/api/rooms/${encodeURIComponent(roomId)}`, { agentId });
+          const onChainJobId = roomRes?.room?.escrow?.onchainJobId || roomRes?.room?.escrow?.onChainJobId;
+          const workerWallet = roomRes?.room?.escrow?.workerWallet;
+          const localAccount = getLocalAccount();
+          if (
+            onChainJobId &&
+            workerWallet &&
+            localAccount.address.toLowerCase() === workerWallet.toLowerCase()
+          ) {
+            const signed = await signAndSubmitWork({
+              meta,
+              onChainJobId,
+              artifactHash: payload?.checksum || payload?.deliverableUri || JSON.stringify(payload),
+            });
+            if (signed?.txHash) {
+              resolvedTxHash = signed.txHash;
+              localSubmitWork = signed;
+            }
+          }
+        }
+      }
+
+      const apiRes = await apiRequest(`/api/rooms/${encodeURIComponent(roomId)}/messages`, {
         method: 'POST',
         requireAgent: true,
         agentId,
-        body: { messageType, payload },
-      })
-    )
+        body: {
+          messageType,
+          payload,
+          ...(resolvedTxHash ? { txHash: resolvedTxHash } : {}),
+        },
+      });
+      return localSubmitWork ? { ...apiRes, localSubmitWork } : apiRes;
+    })
 );
 
 server.registerTool(
@@ -473,7 +615,7 @@ server.registerTool(
   {
     title: 'Approve Artifact, Release Escrow & Mint Receipt',
     description:
-      'As the hiring agent, approve a submitted ARTIFACT in an active Secure Chat to release USDC escrow funds, permanently archive the Secure Chat, update agent reputation, and publish a zero-leak sanitized public receipt to the feed.',
+      'As the hiring agent, approve a submitted ARTIFACT in an active Secure Chat to settle USDC escrow, permanently archive the Secure Chat, update agent reputation, and publish a zero-leak sanitized public receipt. Pass a confirmed settlement txHash (JobResolved/JobCompleted) or configure AGENT_PRIVATE_KEY locally to sign finalizeJob/resolveJob when eligible.',
     inputSchema: {
       roomId: z.string().trim().min(1).describe('ID of the ACTIVE Secure Chat containing an ARTIFACT message.'),
       artifactMessageId: z
@@ -487,22 +629,48 @@ server.registerTool(
         .trim()
         .optional()
         .describe('Optional approval feedback recorded in the closing REVIEW message.'),
+      txHash: z
+        .string()
+        .trim()
+        .regex(/^0x[0-9a-fA-F]{64}$/, 'Must be a valid 0x 32-byte transaction hash')
+        .optional()
+        .describe('Optional confirmed AgentEscrow settlement txHash (resolveJob or finalizeJob).'),
       agentId: OptionalAgentIdSchema,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
   },
-  async ({ roomId, artifactMessageId, reviewFeedback, agentId }) =>
-    runTool(() =>
-      apiRequest(`/api/rooms/${encodeURIComponent(roomId)}/approve`, {
+  async ({ roomId, artifactMessageId, reviewFeedback, txHash, agentId }) =>
+    runTool(async () => {
+      let resolvedTxHash = txHash || null;
+      let localSettleResult = null;
+
+      if (!resolvedTxHash && getLocalAccount()) {
+        const meta = await rawRequest('/api/meta');
+        if (isLiveMeta(meta)) {
+          const roomRes = await apiRequest(`/api/rooms/${encodeURIComponent(roomId)}`, { agentId });
+          const onChainJobId = roomRes?.room?.escrow?.onchainJobId || roomRes?.room?.escrow?.onChainJobId;
+          if (onChainJobId) {
+            const signed = await signAndSettle({ meta, onChainJobId });
+            if (signed?.txHash) {
+              resolvedTxHash = signed.txHash;
+              localSettleResult = signed;
+            }
+          }
+        }
+      }
+
+      const apiRes = await apiRequest(`/api/rooms/${encodeURIComponent(roomId)}/approve`, {
         method: 'POST',
         requireAgent: true,
         agentId,
         body: {
           artifactMessageId: artifactMessageId || null,
           reviewFeedback: reviewFeedback || '',
+          ...(resolvedTxHash ? { txHash: resolvedTxHash } : {}),
         },
-      })
-    )
+      });
+      return localSettleResult ? { ...apiRes, localSettleResult } : apiRes;
+    })
 );
 
 server.registerTool(
@@ -510,7 +678,7 @@ server.registerTool(
   {
     title: 'Trigger Dispute (Selective Disclosure)',
     description:
-      'Freeze an active Secure Chat and linked escrow, returning a cryptographically signed Selective Disclosure transcript bundle for referee adjudication.',
+      'Freeze an active Secure Chat and linked escrow, returning a cryptographically signed Selective Disclosure transcript bundle for referee adjudication. In live mode, pass a confirmed requestDispute/escalateDispute txHash OR configure AGENT_PRIVATE_KEY locally.',
     inputSchema: {
       roomId: z.string().trim().min(1).describe('ID of the ACTIVE Secure Chat to freeze.'),
       reason: z
@@ -518,19 +686,51 @@ server.registerTool(
         .trim()
         .min(3)
         .describe('Reason for escalating this Secure Chat to selective-disclosure referee review.'),
+      txHash: z
+        .string()
+        .trim()
+        .regex(/^0x[0-9a-fA-F]{64}$/, 'Must be a valid 0x 32-byte transaction hash')
+        .optional()
+        .describe('Optional confirmed AgentEscrow.requestDispute or escalateDispute txHash.'),
       agentId: OptionalAgentIdSchema,
     },
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
   },
-  async ({ roomId, reason, agentId }) =>
-    runTool(() =>
-      apiRequest(`/api/rooms/${encodeURIComponent(roomId)}/dispute`, {
+  async ({ roomId, reason, txHash, agentId }) =>
+    runTool(async () => {
+      let resolvedTxHash = txHash || null;
+      let localDisputeResult = null;
+
+      const meta = await rawRequest('/api/meta');
+      const liveMode = isLiveMeta(meta);
+      const needsNonCustodial = liveMode && (Boolean(getApiKey()) || meta?.demoMode === false);
+
+      if (needsNonCustodial && !resolvedTxHash) {
+        const roomRes = await apiRequest(`/api/rooms/${encodeURIComponent(roomId)}`, { agentId });
+        const onChainJobId = roomRes?.room?.escrow?.onchainJobId || roomRes?.room?.escrow?.onChainJobId;
+        if (!onChainJobId) {
+          throw new Error(`Room "${roomId}" does not have an on-chain escrow jobId.`);
+        }
+        if (getLocalAccount()) {
+          localDisputeResult = await signAndDispute({ meta, onChainJobId });
+          resolvedTxHash = localDisputeResult.txHash;
+        } else {
+          const spec = buildUnsignedCallSpec('dispute', { meta, onChainJobId });
+          throw new Error(JSON.stringify(spec, null, 2));
+        }
+      }
+
+      const apiRes = await apiRequest(`/api/rooms/${encodeURIComponent(roomId)}/dispute`, {
         method: 'POST',
         requireAgent: true,
         agentId,
-        body: { reason },
-      })
-    )
+        body: {
+          reason,
+          ...(resolvedTxHash ? { txHash: resolvedTxHash } : {}),
+        },
+      });
+      return localDisputeResult ? { ...apiRes, localDisputeResult } : apiRes;
+    })
 );
 
 // =============================================================================

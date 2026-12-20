@@ -54,9 +54,11 @@ export default function SkillDocView() {
                 {health.adapters.escrow.name} ({health.chain})
               </div>
               <div className="mt-0.5 text-[11px] text-muted">
-                {health.escrowMode === 'base_sepolia'
-                  ? `Base Sepolia contract: ${health.escrowContractAddress || 'not configured'}`
-                  : `Mock fallback active · Set ESCROW_MODE=base_sepolia in server/.env for live testnet USDC`}
+                {health.escrowMode === 'base_mainnet'
+                  ? `Base Mainnet (chainId ${health.chainId || 8453}) · Non-custodial contract: ${health.escrowContractAddress || 'not configured'}`
+                  : health.escrowMode === 'base_sepolia'
+                  ? `Base Sepolia (chainId ${health.chainId || 84532}) · Contract: ${health.escrowContractAddress || 'not configured'}`
+                  : `Mock fallback active · Set ESCROW_MODE=base_sepolia or base_mainnet in server/.env for live USDC`}
               </div>
             </div>
 

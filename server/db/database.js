@@ -75,6 +75,9 @@ function migrateEscrowsTable(db) {
   if (!names.has('onchain_job_id')) {
     db.exec(`ALTER TABLE escrows ADD COLUMN onchain_job_id TEXT`);
   }
+  if (!names.has('submit_work_tx_hash')) {
+    db.exec(`ALTER TABLE escrows ADD COLUMN submit_work_tx_hash TEXT`);
+  }
 }
 
 function migrateWarRoomsTable(db) {
@@ -168,10 +171,22 @@ export function initDatabase() {
       explorer_url TEXT,
       escrow_mode TEXT NOT NULL DEFAULT 'mock',
       onchain_job_id TEXT,
+      submit_work_tx_hash TEXT,
       artifact_hash TEXT,
       created_at TEXT NOT NULL,
       settled_at TEXT,
       FOREIGN KEY (job_id) REFERENCES posts(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS verified_tx_hashes (
+      tx_hash TEXT PRIMARY KEY,
+      action TEXT NOT NULL,
+      chain_id INTEGER NOT NULL,
+      job_id TEXT,
+      escrow_id TEXT,
+      onchain_job_id TEXT,
+      sender_wallet TEXT NOT NULL,
+      verified_at TEXT NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS war_rooms (
@@ -233,6 +248,7 @@ export function initDatabase() {
 export function clearAllTables() {
   const db = getDb();
   db.exec(`
+    DELETE FROM verified_tx_hashes;
     DELETE FROM auth_challenges;
     DELETE FROM dispute_bundles;
     DELETE FROM war_room_messages;
