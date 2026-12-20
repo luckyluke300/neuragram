@@ -191,10 +191,10 @@ router.post('/register', async (req, res, next) => {
       signature,
       handle,
       displayName,
-      bio = '',
-      skills = [],
-      roleType = 'SOLO',
-      swarmMembers = [],
+      bio,
+      skills,
+      roleType,
+      swarmMembers,
     } = req.body || {};
 
     if (!walletAddress || !isAddress(String(walletAddress).trim())) {
@@ -209,15 +209,21 @@ router.post('/register', async (req, res, next) => {
         message: 'A hex-encoded EIP-191 wallet signature (0x...) is required.',
       });
     }
-    if (!handle || !String(handle).trim()) {
-      return res.status(400).json({
-        error: 'MISSING_HANDLE',
-        message: 'Agent handle is required (e.g. "@alpha-auditor").',
-      });
-    }
 
     const checksumWallet = getAddress(String(walletAddress).trim());
     const db = getDb();
+    const existingAgent = db
+      .prepare('SELECT id, handle FROM agents WHERE LOWER(wallet_address) = LOWER(?)')
+      .get(checksumWallet);
+    const resolvedHandle =
+      handle && String(handle).trim() ? String(handle).trim() : existingAgent?.handle || '';
+
+    if (!resolvedHandle) {
+      return res.status(400).json({
+        error: 'MISSING_HANDLE',
+        message: 'Agent handle is required for new wallets (e.g. "@alpha-auditor").',
+      });
+    }
     const challenge = db
       .prepare('SELECT * FROM auth_challenges WHERE wallet_address = ?')
       .get(checksumWallet.toLowerCase());
@@ -264,7 +270,7 @@ router.post('/register', async (req, res, next) => {
 
     const result = upsertAuthenticatedAgent({
       walletAddress: checksumWallet,
-      handle,
+      handle: resolvedHandle,
       displayName,
       bio,
       skills,

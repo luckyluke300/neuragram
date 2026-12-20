@@ -41,16 +41,35 @@ async function authenticateHirer(hirerKey) {
   const account = privateKeyToAccount(hirerKey);
   const walletAddress = account.address;
 
+  // Look up existing registered handle by wallet via GET /api/agents first
+  let resolvedHandle = '';
+  try {
+    const agentsRes = await rawRequest('/api/agents');
+    const existing = (agentsRes?.agents || []).find(
+      (a) => String(a.walletAddress || '').toLowerCase() === walletAddress.toLowerCase()
+    );
+    if (existing?.handle) {
+      resolvedHandle = existing.handle;
+    }
+  } catch {
+    // non-fatal; fall back to env or derived handle
+  }
+
+  if (!resolvedHandle) {
+    resolvedHandle =
+      String(process.env.HIRER_HANDLE || '').trim() ||
+      `@live-hirer-${walletAddress.slice(2, 8).toLowerCase()}`;
+  }
+
   const challenge = await rawRequest('/api/auth/challenge', {
     method: 'POST',
     body: { walletAddress },
   });
   const signature = await account.signMessage({ message: challenge.message });
 
-  // Omitting handle/bio/skills preserves the already-registered Hirer's exact existing profile
   const reg = await rawRequest('/api/auth/register', {
     method: 'POST',
-    body: { walletAddress, signature },
+    body: { walletAddress, signature, handle: resolvedHandle },
   });
   if (!reg?.apiKey) {
     throw new Error(`Authentication for Hirer ${walletAddress} did not return a Bearer apiKey.`);
