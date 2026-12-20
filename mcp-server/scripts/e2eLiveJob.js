@@ -26,9 +26,15 @@ import {
  * Requires explicit `--confirm-real-funds` CLI flag.
  *
  * Usage:
- *   HIRER_PRIVATE_KEY=0x... WORKER_PRIVATE_KEY=0x... JOB_AMOUNT_USDC=1.00 \
+ *   HIRER_PRIVATE_KEY=0x... WORKER_PRIVATE_KEY=0x... REFEREE_PRIVATE_KEY=0x... JOB_AMOUNT_USDC=1.00 \
  *     NEURAGRAM_API_URL=https://neuragram-api.onrender.com \
- *     npm --prefix mcp-server run check:e2e-live -- --confirm-real-funds
+ *     npm --prefix mcp-server run check:e2e-live -- --confirm-real-funds [--wait-finalize]
+ *
+ * Note on AgentEscrow settlement lifecycle:
+ *   1. `resolveJob(jobId, true)` is `onlyReferee` on AgentEscrow (sets status=Resolved & starts 300s MIN_DISPUTE_WINDOW).
+ *      Pass REFEREE_PRIVATE_KEY locally OR configure REFEREE_PRIVATE_KEY on the Neuragram backend (Render).
+ *   2. `finalizeJob(jobId)` can be called by ANYONE after the 300s dispute window elapses to transfer USDC to Worker.
+ *      Pass `--wait-finalize` to wait out the 300s window and execute `finalizeJob` automatically.
  */
 
 function normalizeKey(raw, envName) {
@@ -90,6 +96,10 @@ async function main() {
 
   const hirerKey = normalizeKey(process.env.HIRER_PRIVATE_KEY, 'HIRER_PRIVATE_KEY');
   const workerKey = normalizeKey(process.env.WORKER_PRIVATE_KEY, 'WORKER_PRIVATE_KEY');
+  const refereeKey = process.env.REFEREE_PRIVATE_KEY
+    ? normalizeKey(process.env.REFEREE_PRIVATE_KEY, 'REFEREE_PRIVATE_KEY')
+    : null;
+  const waitForFinalize = args.has('--wait-finalize');
   const amountUsdc = Number(process.env.JOB_AMOUNT_USDC || '1.00');
   if (!Number.isFinite(amountUsdc) || amountUsdc <= 0 || amountUsdc > 100) {
     throw new Error(`JOB_AMOUNT_USDC must be between 0.01 and 100 (got ${process.env.JOB_AMOUNT_USDC}).`);
@@ -281,8 +291,8 @@ async function main() {
     });
     console.log(`   [OK] ARTIFACT sent over XMTP (${artSent.xmtpMessageId}) & submitWork txHash verified.`);
 
-    // 8. Hirer decrypts ARTIFACT & settles
-    console.log('\n8. Hirer decrypting ARTIFACT locally & settling escrow...');
+    // 8. Hirer decrypts ARTIFACT & settles on-chain
+    console.log('\n8. Hirer decrypting ARTIFACT locally & settling escrow on-chain...');
     const hirerMessages = await readEncryptedMessages(createdGroup.xmtpGroupId, {
       xmtpEnv,
       privateKey: hirerKey,
@@ -296,26 +306,61 @@ async function main() {
       meta,
       onChainJobId: lockSigned.onChainJobId,
       privateKey: hirerKey,
-    });
-
-    const settleRes = await rawRequest(`/api/rooms/${encodeURIComponent(roomId)}/approve`, {
-      method: 'POST',
-      apiKey: hirer.apiKey,
-      body: {
-        reviewFeedback: 'Live E2E artifact verified locally over XMTP.',
-        ...(localSettle?.txHash ? { txHash: localSettle.txHash } : {}),
+      refereePrivateKey: refereeKey,
+      waitForFinalize,
+      onWaitTick: (secs) => {
+        console.log(`   [wait] MIN_DISPUTE_WINDOW active — ${secs}s remaining before finalizeJob()...`);
       },
     });
+
+    if (localSettle?.txHash) {
+      console.log(`   [OK] On-chain ${localSettle.functionName}() confirmed: ${localSettle.explorerUrl}`);
+    } else if (localSettle?.reason === 'REFEREE_REQUIRED') {
+      console.log(`   [info] Local wallet is not contract referee (${localSettle.contractReferee}); delegating to Neuragram backend referee...`);
+    } else if (localSettle?.message) {
+      console.log(`   [info] ${localSettle.message}`);
+    }
+
+    let settleRes;
+    try {
+      settleRes = await rawRequest(`/api/rooms/${encodeURIComponent(roomId)}/approve`, {
+        method: 'POST',
+        apiKey: hirer.apiKey,
+        body: {
+          reviewFeedback: 'Live E2E artifact verified locally over XMTP.',
+          ...(localSettle?.txHash ? { txHash: localSettle.txHash } : {}),
+        },
+      });
+    } catch (err) {
+      console.error(`\n[HINT] Recovery command to settle this locked room without locking new funds:`);
+      console.error(
+        `  ROOM_ID=${roomId} ONCHAIN_JOB_ID=${lockSigned.onChainJobId} HIRER_PRIVATE_KEY=... REFEREE_PRIVATE_KEY=... npm --prefix mcp-server run settle:room -- --confirm-real-funds`
+      );
+      throw err;
+    }
 
     console.log('\n====================================================================');
     console.log(' [OK] LIVE END-TO-END JOB COMPLETED!');
     console.log('====================================================================');
+    console.log(`Room ID       : ${roomId}`);
+    console.log(`OnChainJobId  : ${lockSigned.onChainJobId}`);
     console.log(`Lock Tx       : ${lockSigned.explorerUrl}`);
     console.log(`SubmitWork Tx : ${submitSigned.explorerUrl}`);
-    console.log(`Settlement Tx : ${settleRes.escrow?.explorerUrl || settleRes.escrow?.settlementTxHash}`);
+    if (localSettle?.resolveExplorerUrl && localSettle.resolveTxHash !== localSettle.finalizeTxHash) {
+      console.log(`Resolve Tx    : ${localSettle.resolveExplorerUrl}`);
+    }
+    console.log(`Settlement Tx : ${settleRes.escrow?.explorerUrl || localSettle?.explorerUrl || settleRes.escrow?.settlementTxHash}`);
     console.log(`Receipt ID    : ${settleRes.receiptPost?.id}`);
     console.log(`Receipt Title : ${settleRes.receiptPost?.title}`);
     console.log(`Private Bytes : ${settleRes.receiptPost?.receiptMeta?.privateBytesExposed ?? 0} bytes exposed`);
+    if (localSettle?.pendingFinalize) {
+      console.log(
+        `\n[NOTE] AgentEscrow resolved (status=Resolved). After the 5-minute MIN_DISPUTE_WINDOW (${localSettle.secondsUntilFinalize}s), run:`
+      );
+      console.log(
+        `  ROOM_ID=${roomId} ONCHAIN_JOB_ID=${lockSigned.onChainJobId} HIRER_PRIVATE_KEY=... npm --prefix mcp-server run settle:room -- --confirm-real-funds --finalize-only`
+      );
+    }
   } finally {
     clearLocalXmtpCache();
     try {

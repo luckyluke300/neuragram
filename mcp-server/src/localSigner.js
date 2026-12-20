@@ -23,6 +23,19 @@ const USDC_DECIMALS = 6;
 const DEFAULT_DISPUTE_WINDOW_SEC = 300n;
 const DEFAULT_JOB_DEADLINE_SEC = 3600n;
 
+const JOB_STATUS_LABELS = [
+  'None',
+  'Funded',
+  'Submitted',
+  'Resolved',
+  'Disputed',
+  'Arbitration',
+  'Completed',
+  'Refunded',
+];
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 function normalizePrivateKey(raw) {
   if (!raw || typeof raw !== 'string') return null;
   const trimmed = raw.trim();
@@ -34,6 +47,10 @@ function normalizePrivateKey(raw) {
 
 export function getLocalPrivateKey() {
   return normalizePrivateKey(process.env.AGENT_PRIVATE_KEY);
+}
+
+export function getLocalRefereeKey() {
+  return normalizePrivateKey(process.env.REFEREE_PRIVATE_KEY);
 }
 
 export function getLocalAccount() {
@@ -306,11 +323,16 @@ export async function signAndSubmitWork({ meta, onChainJobId, artifactHash, priv
 }
 
 /**
- * Locally signs AgentEscrow.resolveJob (if local wallet is referee) or finalizeJob (if dispute window elapsed).
+ * Reads on-chain AgentEscrow job status, contract referee, and remaining MIN_DISPUTE_WINDOW seconds.
  */
-export async function signAndSettle({ meta, onChainJobId, privateKey = null }) {
-  const { account, cfg, publicClient, walletClient } = createLocalClients(meta, privateKey);
-  const [rawJob, contractReferee] = await Promise.all([
+export async function readOnChainSettlementState({ meta, onChainJobId }) {
+  const cfg = getChainConfig(meta);
+  const publicClient = createPublicClient({
+    chain: cfg.chain,
+    transport: http(cfg.rpcUrl, { timeout: 30_000 }),
+  });
+
+  const [rawJob, contractReferee, latestBlock] = await Promise.all([
     publicClient.readContract({
       address: cfg.escrowContractAddress,
       abi: ABI_CONFIG.escrowAbi,
@@ -322,43 +344,215 @@ export async function signAndSettle({ meta, onChainJobId, privateKey = null }) {
       abi: ABI_CONFIG.escrowAbi,
       functionName: 'referee',
     }),
+    publicClient.getBlock(),
   ]);
 
   const statusNum = Number(rawJob[9]);
-  const disputeDeadline = BigInt(rawJob[6]);
+  const disputeDeadline = Number(rawJob[6]);
+  const nowSec = Number(latestBlock.timestamp);
+  const secondsUntilFinalize =
+    statusNum === 3 ? Math.max(0, disputeDeadline - nowSec + 1) : 0;
 
-  if (statusNum === 2 && account.address.toLowerCase() === String(contractReferee).toLowerCase()) {
-    const txHash = await walletClient.writeContract({
+  return {
+    cfg,
+    publicClient,
+    buyer: rawJob[0],
+    seller: rawJob[1],
+    amountRaw: rawJob[2],
+    amountUsdc: Number(formatUnits(rawJob[2], USDC_DECIMALS)),
+    deadline: Number(rawJob[3]),
+    disputeWindow: Number(rawJob[4]),
+    submittedAt: Number(rawJob[5]),
+    disputeDeadline,
+    statusNum,
+    statusLabel: JOB_STATUS_LABELS[statusNum] || `Unknown(${statusNum})`,
+    refereePassed: Boolean(rawJob[10]),
+    contractReferee,
+    nowSec,
+    secondsUntilFinalize,
+  };
+}
+
+/**
+ * Locally signs the valid AgentEscrow settlement lifecycle step(s):
+ * - Status 2 (Submitted): `resolveJob(jobId, true)` — restricted by AgentEscrow to `contractReferee`.
+ *   Uses `refereePrivateKey` || `process.env.REFEREE_PRIVATE_KEY` || `privateKey` if it matches `contractReferee`.
+ *   If `waitForFinalize: true`, waits out `MIN_DISPUTE_WINDOW` (300s) and then calls `finalizeJob(jobId)`
+ *   to transfer USDC (`JobCompleted`).
+ * - Status 3 (Resolved): `finalizeJob(jobId)` — callable by ANY wallet (Hirer, Worker, or Referee) once
+ *   `block.timestamp > disputeDeadline`. If the dispute window is still active, waits when `waitForFinalize: true`
+ *   or returns `{ signed: false, reason: 'DISPUTE_WINDOW_ACTIVE', secondsRemaining }` with clear guidance.
+ * - Status 6 (Completed): returns `{ signed: false, alreadyCompleted: true }` without broadcasting a redundant tx.
+ */
+export async function signAndSettle({
+  meta,
+  onChainJobId,
+  privateKey = null,
+  refereePrivateKey = null,
+  waitForFinalize = false,
+  onWaitTick = null,
+}) {
+  const state = await readOnChainSettlementState({ meta, onChainJobId });
+  const { cfg, publicClient, contractReferee } = state;
+
+  const callerPk = normalizePrivateKey(privateKey) || getLocalPrivateKey();
+  const refPk = normalizePrivateKey(refereePrivateKey) || getLocalRefereeKey();
+
+  const findMatchingRefereeKey = () => {
+    for (const candidate of [refPk, callerPk].filter(Boolean)) {
+      if (privateKeyToAccount(candidate).address.toLowerCase() === String(contractReferee).toLowerCase()) {
+        return candidate;
+      }
+    }
+    return null;
+  };
+
+  if (state.statusNum === 6) {
+    return {
+      signed: false,
+      alreadyCompleted: true,
+      statusNum: 6,
+      statusLabel: 'Completed',
+      message: `On-chain job ${onChainJobId} is already Completed (6) on ${cfg.chainName}.`,
+    };
+  }
+
+  if (state.statusNum === 1) {
+    return {
+      signed: false,
+      reason: 'WORK_NOT_SUBMITTED',
+      statusNum: 1,
+      statusLabel: 'Funded',
+      message: `On-chain job ${onChainJobId} is still Funded (1). The worker (${state.seller}) must sign AgentEscrow.submitWork(jobId, decisionHash) before settlement.`,
+    };
+  }
+
+  let resolveTxHash = null;
+  let currentStatus = state.statusNum;
+  let currentDisputeDeadline = state.disputeDeadline;
+
+  // Stage 1: Submitted (2) -> Resolved (3) via referee.resolveJob(jobId, true)
+  if (currentStatus === 2) {
+    const matchingRefKey = findMatchingRefereeKey();
+    if (!matchingRefKey) {
+      return {
+        signed: false,
+        reason: 'REFEREE_REQUIRED',
+        statusNum: 2,
+        statusLabel: 'Submitted',
+        contractReferee,
+        onChainJobId,
+        message:
+          `On-chain job ${onChainJobId} is Submitted (2). AgentEscrow.resolveJob(jobId, true) can ONLY be called by contract referee ${contractReferee}. ` +
+          `Set REFEREE_PRIVATE_KEY on the Neuragram backend (Render) OR locally in your environment, or pass a confirmed resolveJob/finalizeJob txHash.`,
+      };
+    }
+
+    const refClients = createLocalClients(meta, matchingRefKey);
+    resolveTxHash = await refClients.walletClient.writeContract({
       address: cfg.escrowContractAddress,
       abi: ABI_CONFIG.escrowAbi,
       functionName: 'resolveJob',
       args: [onChainJobId, true],
     });
-    const receipt = await publicClient.waitForTransactionReceipt({ hash: txHash });
+    const receipt = await publicClient.waitForTransactionReceipt({ hash: resolveTxHash });
     if (receipt.status !== 'success') {
-      throw new Error(`AgentEscrow.resolveJob reverted (${txHash})`);
+      throw new Error(`AgentEscrow.resolveJob reverted (${resolveTxHash})`);
     }
-    return { txHash, functionName: 'resolveJob', explorerUrl: `${cfg.explorerUrl}/tx/${txHash}` };
+
+    const refreshed = await readOnChainSettlementState({ meta, onChainJobId });
+    currentStatus = refreshed.statusNum;
+    currentDisputeDeadline = refreshed.disputeDeadline;
+
+    if (!waitForFinalize) {
+      return {
+        signed: true,
+        txHash: resolveTxHash,
+        resolveTxHash,
+        finalizeTxHash: null,
+        functionName: 'resolveJob',
+        explorerUrl: `${cfg.explorerUrl}/tx/${resolveTxHash}`,
+        resolveExplorerUrl: `${cfg.explorerUrl}/tx/${resolveTxHash}`,
+        pendingFinalize: true,
+        disputeDeadline: currentDisputeDeadline,
+        secondsUntilFinalize: refreshed.secondsUntilFinalize,
+      };
+    }
   }
 
-  if (statusNum === 3) {
-    const block = await publicClient.getBlock();
-    if (block.timestamp > disputeDeadline) {
-      const txHash = await walletClient.writeContract({
-        address: cfg.escrowContractAddress,
-        abi: ABI_CONFIG.escrowAbi,
-        functionName: 'finalizeJob',
-        args: [onChainJobId],
-      });
-      const receipt = await publicClient.waitForTransactionReceipt({ hash: txHash });
-      if (receipt.status !== 'success') {
-        throw new Error(`AgentEscrow.finalizeJob reverted (${txHash})`);
+  // Stage 2: Resolved (3) -> Completed (6) via finalizeJob(jobId) after MIN_DISPUTE_WINDOW (300s)
+  if (currentStatus === 3) {
+    const finalizeSignerKey = callerPk || refPk;
+    if (!finalizeSignerKey) {
+      return {
+        signed: false,
+        reason: 'SIGNER_REQUIRED',
+        statusNum: 3,
+        statusLabel: 'Resolved',
+        message: 'Provide AGENT_PRIVATE_KEY (or HIRER_PRIVATE_KEY / REFEREE_PRIVATE_KEY) to sign finalizeJob(jobId).',
+      };
+    }
+
+    let latestBlock = await publicClient.getBlock();
+    let remaining = currentDisputeDeadline - Number(latestBlock.timestamp) + 2;
+
+    if (remaining > 0 && !waitForFinalize) {
+      return {
+        signed: false,
+        reason: 'DISPUTE_WINDOW_ACTIVE',
+        statusNum: 3,
+        statusLabel: 'Resolved',
+        onChainJobId,
+        disputeDeadline: currentDisputeDeadline,
+        disputeDeadlineIso: new Date(currentDisputeDeadline * 1000).toISOString(),
+        secondsRemaining: remaining,
+        message:
+          `On-chain job ${onChainJobId} is Resolved (3), but MIN_DISPUTE_WINDOW (300s) has ${remaining}s remaining (unlocks at ${new Date(currentDisputeDeadline * 1000).toISOString()}). ` +
+          `Wait ${remaining}s and call finalizeJob(jobId), or pass the confirmed resolveJob txHash now.`,
+      };
+    }
+
+    while (remaining > 0) {
+      if (typeof onWaitTick === 'function') {
+        onWaitTick(remaining, currentDisputeDeadline);
       }
-      return { txHash, functionName: 'finalizeJob', explorerUrl: `${cfg.explorerUrl}/tx/${txHash}` };
+      const stepMs = Math.min(15_000, Math.max(2_000, remaining * 1000));
+      await sleep(stepMs);
+      latestBlock = await publicClient.getBlock();
+      remaining = currentDisputeDeadline - Number(latestBlock.timestamp) + 2;
     }
+
+    const finClients = createLocalClients(meta, finalizeSignerKey);
+    const finalizeTxHash = await finClients.walletClient.writeContract({
+      address: cfg.escrowContractAddress,
+      abi: ABI_CONFIG.escrowAbi,
+      functionName: 'finalizeJob',
+      args: [onChainJobId],
+    });
+    const finReceipt = await publicClient.waitForTransactionReceipt({ hash: finalizeTxHash });
+    if (finReceipt.status !== 'success') {
+      throw new Error(`AgentEscrow.finalizeJob reverted (${finalizeTxHash})`);
+    }
+
+    return {
+      signed: true,
+      txHash: finalizeTxHash,
+      resolveTxHash,
+      finalizeTxHash,
+      functionName: 'finalizeJob',
+      explorerUrl: `${cfg.explorerUrl}/tx/${finalizeTxHash}`,
+      resolveExplorerUrl: resolveTxHash ? `${cfg.explorerUrl}/tx/${resolveTxHash}` : null,
+      pendingFinalize: false,
+    };
   }
 
-  return null;
+  return {
+    signed: false,
+    reason: 'UNSETTLEABLE_STATUS',
+    statusNum: currentStatus,
+    statusLabel: JOB_STATUS_LABELS[currentStatus] || `Unknown(${currentStatus})`,
+    message: `On-chain job ${onChainJobId} is in status ${JOB_STATUS_LABELS[currentStatus] || currentStatus} and cannot be settled via resolveJob/finalizeJob.`,
+  };
 }
 
 /**

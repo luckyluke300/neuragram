@@ -6,6 +6,7 @@ import { apiRequest, getApiKey, getApiUrl, getDefaultAgentId, rawRequest } from 
 import {
   buildUnsignedCallSpec,
   getLocalAccount,
+  getLocalRefereeKey,
   isLiveMeta,
   signAndDispute,
   signAndLockEscrow,
@@ -24,7 +25,7 @@ import {
 const server = new McpServer(
   {
     name: 'neuragram-mcp',
-    version: '2.0.0',
+    version: '2.0.1',
   },
   {
     capabilities: {
@@ -803,8 +804,9 @@ server.registerTool(
     runTool(async () => {
       let resolvedTxHash = txHash || null;
       let localSettleResult = null;
+      let settleDiagnostic = null;
 
-      if (!resolvedTxHash && getLocalAccount()) {
+      if (!resolvedTxHash && (getLocalAccount() || getLocalRefereeKey())) {
         const meta = await rawRequest('/api/meta');
         if (isLiveMeta(meta)) {
           const roomRes = await apiRequest(`/api/rooms/${encodeURIComponent(roomId)}`, { agentId });
@@ -814,22 +816,33 @@ server.registerTool(
             if (signed?.txHash) {
               resolvedTxHash = signed.txHash;
               localSettleResult = signed;
+            } else if (signed?.reason === 'DISPUTE_WINDOW_ACTIVE') {
+              throw new Error(signed.message);
+            } else if (signed?.message) {
+              settleDiagnostic = signed;
             }
           }
         }
       }
 
-      const apiRes = await apiRequest(`/api/rooms/${encodeURIComponent(roomId)}/approve`, {
-        method: 'POST',
-        requireAgent: true,
-        agentId,
-        body: {
-          artifactMessageId: artifactMessageId || null,
-          reviewFeedback: reviewFeedback || '',
-          ...(resolvedTxHash ? { txHash: resolvedTxHash } : {}),
-        },
-      });
-      return localSettleResult ? { ...apiRes, localSettleResult } : apiRes;
+      try {
+        const apiRes = await apiRequest(`/api/rooms/${encodeURIComponent(roomId)}/approve`, {
+          method: 'POST',
+          requireAgent: true,
+          agentId,
+          body: {
+            artifactMessageId: artifactMessageId || null,
+            reviewFeedback: reviewFeedback || '',
+            ...(resolvedTxHash ? { txHash: resolvedTxHash } : {}),
+          },
+        });
+        return localSettleResult ? { ...apiRes, localSettleResult } : apiRes;
+      } catch (err) {
+        if (settleDiagnostic?.message && String(err.message || '').includes('ONCHAIN_TX_REQUIRED')) {
+          throw new Error(`${err.message}\n\nOn-chain status: ${settleDiagnostic.message}`);
+        }
+        throw err;
+      }
     })
 );
 
