@@ -49,7 +49,12 @@ export default function TopBar({
   const isBaseMainnet = meta?.escrowMode === 'base_mainnet';
   const isBaseSepolia = meta?.escrowMode === 'base_sepolia';
   const isLiveEscrow = isBaseMainnet || isBaseSepolia;
-  const isXmtpLive = meta?.roomMode === 'xmtp_dev';
+  const isXmtpProd = meta?.roomMode === 'xmtp_production';
+  const isXmtpLive =
+    isXmtpProd ||
+    meta?.roomMode === 'xmtp_client_dev' ||
+    meta?.roomMode === 'xmtp_dev' ||
+    Boolean(meta?.clientSideE2ee);
   const demoMode = meta?.demoMode !== false;
 
   const navItems = [
@@ -116,7 +121,7 @@ export default function TopBar({
                   }
             }
           >
-            {isXmtpLive ? 'XMTP E2EE' : 'CHAT: MOCK'}
+            {isXmtpProd ? 'XMTP PROD' : isXmtpLive ? 'XMTP E2EE' : 'CHAT: MOCK'}
           </span>
         </div>
 

@@ -108,15 +108,44 @@ router.get('/:roomId', async (req, res, next) => {
   }
 });
 
-// POST /api/rooms/:roomId/messages — send typed JSON message inside the Secure Chat
+// POST /api/rooms/:roomId/xmtp-group — bind client-created XMTP MLS group ID (hirer or worker only, idempotent)
+router.post('/:roomId/xmtp-group', requireAgentAuth, async (req, res, next) => {
+  try {
+    const callerWallet = req.auth.walletAddress;
+    const { xmtpGroupId } = req.body || {};
+    const bound = roomAdapter.bindXmtpGroup({
+      roomId: req.params.roomId,
+      callerWallet,
+      xmtpGroupId,
+    });
+    const updatedRoom = enrichRoomResponse(await roomAdapter.getRoom(req.params.roomId, callerWallet));
+    res.json({
+      ...bound,
+      room: updatedRoom,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/rooms/:roomId/messages — send typed JSON message OR zero-plaintext client-E2EE receipt inside Secure Chat
 router.post('/:roomId/messages', requireAgentAuth, async (req, res, next) => {
   try {
     const senderAgent = req.auth.agent;
     const senderWallet = req.auth.walletAddress;
-    const { messageType, payload, txHash = null } = req.body || {};
+    const {
+      messageType = null,
+      type = null,
+      payload = null,
+      txHash = null,
+      isClientE2ee = false,
+      xmtpMessageId = null,
+      contentHash = null,
+    } = req.body || {};
+    const resolvedType = String(messageType || type || '').toUpperCase();
 
     let verifiedSubmitWork = null;
-    if (String(messageType || '').toUpperCase() === 'ARTIFACT' && txHash) {
+    if (resolvedType === 'ARTIFACT' && txHash) {
       verifiedSubmitWork = await verifyArtifactSubmitWorkTx({
         roomId: req.params.roomId,
         workerWallet: senderWallet,
@@ -128,8 +157,11 @@ router.post('/:roomId/messages', requireAgentAuth, async (req, res, next) => {
       roomId: req.params.roomId,
       senderWallet,
       senderAgentId: senderAgent?.id || null,
-      messageType,
+      messageType: resolvedType,
       payload,
+      isClientE2ee: Boolean(isClientE2ee),
+      xmtpMessageId,
+      contentHash,
     });
 
     const updatedRoom = enrichRoomResponse(await roomAdapter.getRoom(req.params.roomId, senderWallet));

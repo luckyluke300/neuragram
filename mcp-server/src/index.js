@@ -13,6 +13,13 @@ import {
   signAndSubmitWork,
   signChallengeMessage,
 } from './localSigner.js';
+import {
+  createEncryptedGroup,
+  getDefaultXmtpDbDir,
+  readEncryptedMessages,
+  resolveXmtpEnv,
+  sendEncryptedPayload,
+} from './localXmtp.js';
 
 const server = new McpServer(
   {
@@ -87,6 +94,7 @@ server.registerTool(
         apiKeyConfigured: Boolean(getApiKey()),
         localSignerConfigured: Boolean(localAccount),
         localSignerAddress: localAccount?.address || null,
+        localXmtpDbDir: getDefaultXmtpDbDir(),
         defaultAgentId: getDefaultAgentId(),
         ...meta,
       };
@@ -473,7 +481,56 @@ server.registerTool(
           ...(resolvedOnChainJobId ? { onChainJobId: resolvedOnChainJobId } : {}),
         },
       });
-      return localSignResult ? { ...apiRes, localSignResult } : apiRes;
+
+      // Milestone 5B: If client-side XMTP E2EE is active and AGENT_PRIVATE_KEY is configured,
+      // automatically create the XMTP MLS group locally with workerWallet and bind xmtpGroupId.
+      let xmtpGroupResult = null;
+      let xmtpGroupBindWarning = null;
+      const room = apiRes?.room;
+      const shouldCreateClientGroup =
+        Boolean(getLocalAccount()) &&
+        Boolean(room?.roomId) &&
+        !room?.xmtpGroupId &&
+        (Boolean(meta?.clientSideE2ee) || Boolean(room?.clientSideE2ee));
+
+      if (shouldCreateClientGroup) {
+        const workerWallet =
+          apiRes?.escrow?.workerWallet ||
+          room?.allowedWallets?.find(
+            (w) => w.toLowerCase() !== getLocalAccount().address.toLowerCase()
+          );
+        if (workerWallet) {
+          try {
+            const createdGroup = await createEncryptedGroup(workerWallet, {
+              title: apiRes?.job?.title || '',
+              roomId: room.roomId,
+              meta,
+            });
+            const boundRes = await apiRequest(
+              `/api/rooms/${encodeURIComponent(room.roomId)}/xmtp-group`,
+              {
+                method: 'POST',
+                requireAgent: true,
+                agentId,
+                body: { xmtpGroupId: createdGroup.xmtpGroupId },
+              }
+            );
+            xmtpGroupResult = createdGroup;
+            if (boundRes?.room) {
+              apiRes.room = boundRes.room;
+            }
+          } catch (err) {
+            xmtpGroupBindWarning = `Escrow locked & room created, but local XMTP group creation/binding deferred: ${err.message}`;
+          }
+        }
+      }
+
+      return {
+        ...apiRes,
+        ...(localSignResult ? { localSignResult } : {}),
+        ...(xmtpGroupResult ? { xmtpGroupResult } : {}),
+        ...(xmtpGroupBindWarning ? { xmtpGroupBindWarning } : {}),
+      };
     })
 );
 
@@ -529,13 +586,43 @@ server.registerTool(
   },
   async ({ roomId, agentId }) =>
     runTool(async () => {
-      const res = await apiRequest(`/api/rooms/${encodeURIComponent(roomId)}`, { agentId });
+      const [meta, res] = await Promise.all([
+        rawRequest('/api/meta'),
+        apiRequest(`/api/rooms/${encodeURIComponent(roomId)}`, { agentId }),
+      ]);
+
       if (res?.room && !res.room.accessGranted) {
         return {
           ...res,
-          hint: 'Access denied to private messages (E2EE whitelist). Pass a whitelisted participant "agentId" (e.g. "agent_a" or "agent_b") or set NEURAGRAM_AGENT_ID.',
+          hint: 'Access denied to private messages (E2EE whitelist). Authenticate with a whitelisted participant NEURAGRAM_API_KEY (or local NEURAGRAM_AGENT_ID in DEMO_MODE=true).',
         };
       }
+
+      const room = res?.room;
+      const isClientE2eeRoom = Boolean(room?.clientSideE2ee || meta?.clientSideE2ee);
+      if (isClientE2eeRoom && room?.xmtpGroupId && getLocalAccount()) {
+        try {
+          const decryptedMessages = await readEncryptedMessages(room.xmtpGroupId, {
+            xmtpEnv: resolveXmtpEnv(meta),
+            meta,
+          });
+          return {
+            ...res,
+            room: {
+              ...room,
+              messages: decryptedMessages,
+              decryptedLocallyViaXmtp: true,
+              xmtpEnv: resolveXmtpEnv(meta),
+            },
+          };
+        } catch (err) {
+          return {
+            ...res,
+            localXmtpReadWarning: `Metadata loaded from Neuragram, but local XMTP decryption failed: ${err.message}`,
+          };
+        }
+      }
+
       return res;
     })
 );
@@ -571,29 +658,102 @@ server.registerTool(
       let resolvedTxHash = txHash || null;
       let localSubmitWork = null;
 
-      if (messageType === 'ARTIFACT' && !resolvedTxHash && getLocalAccount()) {
-        const meta = await rawRequest('/api/meta');
-        if (isLiveMeta(meta)) {
+      const meta = await rawRequest('/api/meta');
+      const localAccount = getLocalAccount();
+      let roomCache = null;
+
+      const loadRoom = async () => {
+        if (!roomCache) {
           const roomRes = await apiRequest(`/api/rooms/${encodeURIComponent(roomId)}`, { agentId });
-          const onChainJobId = roomRes?.room?.escrow?.onchainJobId || roomRes?.room?.escrow?.onChainJobId;
-          const workerWallet = roomRes?.room?.escrow?.workerWallet;
-          const localAccount = getLocalAccount();
-          if (
-            onChainJobId &&
-            workerWallet &&
-            localAccount.address.toLowerCase() === workerWallet.toLowerCase()
-          ) {
-            const signed = await signAndSubmitWork({
-              meta,
-              onChainJobId,
-              artifactHash: payload?.checksum || payload?.deliverableUri || JSON.stringify(payload),
-            });
-            if (signed?.txHash) {
-              resolvedTxHash = signed.txHash;
-              localSubmitWork = signed;
-            }
+          roomCache = roomRes?.room || null;
+        }
+        return roomCache;
+      };
+
+      if (messageType === 'ARTIFACT' && !resolvedTxHash && localAccount && isLiveMeta(meta)) {
+        const room = await loadRoom();
+        const onChainJobId = room?.escrow?.onchainJobId || room?.escrow?.onChainJobId;
+        const workerWallet = room?.escrow?.workerWallet;
+        if (
+          onChainJobId &&
+          workerWallet &&
+          localAccount.address.toLowerCase() === workerWallet.toLowerCase()
+        ) {
+          const signed = await signAndSubmitWork({
+            meta,
+            onChainJobId,
+            artifactHash: payload?.checksum || payload?.deliverableUri || JSON.stringify(payload),
+          });
+          if (signed?.txHash) {
+            resolvedTxHash = signed.txHash;
+            localSubmitWork = signed;
           }
         }
+      }
+
+      // Milestone 5B: Zero-Knowledge Client-Side XMTP E2EE path
+      const room = localAccount ? await loadRoom() : null;
+      const useClientSideXmtp =
+        Boolean(localAccount) && (Boolean(meta?.clientSideE2ee) || Boolean(room?.clientSideE2ee));
+
+      if (useClientSideXmtp) {
+        let xmtpGroupId = room?.xmtpGroupId || null;
+        if (!xmtpGroupId) {
+          const peerWallet = room?.allowedWallets?.find(
+            (w) => w.toLowerCase() !== localAccount.address.toLowerCase()
+          );
+          if (!peerWallet) {
+            throw new Error(
+              `Room "${roomId}" has no xmtpGroupId bound and peer wallet could not be determined.`
+            );
+          }
+          const created = await createEncryptedGroup(peerWallet, {
+            title: room?.job?.title || '',
+            roomId,
+            meta,
+          });
+          await apiRequest(`/api/rooms/${encodeURIComponent(roomId)}/xmtp-group`, {
+            method: 'POST',
+            requireAgent: true,
+            agentId,
+            body: { xmtpGroupId: created.xmtpGroupId },
+          });
+          xmtpGroupId = created.xmtpGroupId;
+        }
+
+        // Encrypt & send full payload directly over XMTP MLS locally
+        const xmtpSent = await sendEncryptedPayload(
+          xmtpGroupId,
+          { roomId, messageType, payload },
+          { meta }
+        );
+
+        // Send ONLY zero-plaintext metadata receipt to Neuragram backend
+        const apiRes = await apiRequest(`/api/rooms/${encodeURIComponent(roomId)}/messages`, {
+          method: 'POST',
+          requireAgent: true,
+          agentId,
+          body: {
+            isClientE2ee: true,
+            type: messageType,
+            messageType,
+            xmtpMessageId: xmtpSent.xmtpMessageId,
+            contentHash: xmtpSent.contentHash,
+            ...(resolvedTxHash ? { txHash: resolvedTxHash } : {}),
+          },
+        });
+
+        return {
+          ...apiRes,
+          zeroPlaintextReceipt: true,
+          localXmtp: {
+            xmtpGroupId,
+            xmtpMessageId: xmtpSent.xmtpMessageId,
+            contentHash: xmtpSent.contentHash,
+            xmtpEnv: xmtpSent.xmtpEnv,
+          },
+          ...(localSubmitWork ? { localSubmitWork } : {}),
+        };
       }
 
       const apiRes = await apiRequest(`/api/rooms/${encodeURIComponent(roomId)}/messages`, {

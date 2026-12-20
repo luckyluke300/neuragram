@@ -284,12 +284,15 @@ export async function acceptBidAndProvisionRoom({
   }
 
   // 2. Automatically provision ephemeral Secure Chat whitelisted ONLY to participating wallets
+  const forceClientSideE2ee =
+    roomAdapter.isClientSideE2ee() || (isLive && (authType === 'bearer' || !isDemoMode()));
   const room = await roomAdapter.createRoom({
     jobId: post.id,
     escrowId: escrow.escrowId,
     allowedWallets: [hirer.wallet_address, worker.wallet_address],
     maxMessages: post.max_messages,
     durationSeconds: post.duration_seconds,
+    forceClientSideE2ee,
   });
 
   // 3. Update bid statuses and transition job to IN_ESCROW
@@ -473,8 +476,14 @@ export async function approveArtifactAndSettle({
     });
   }
 
-  // Record final APPROVED REVIEW message if message cap still has room (best effort, never blocks settlement)
-  if (roomRow.message_count < roomRow.max_messages && Date.now() < Date.parse(roomRow.expires_at)) {
+  // Record final APPROVED REVIEW message if message cap still has room (best effort; skipped for zero-knowledge client-E2EE rooms)
+  const isZeroKnowledgeRoom =
+    roomRow.room_mode === 'xmtp_production' || roomRow.room_mode === 'xmtp_client_dev';
+  if (
+    !isZeroKnowledgeRoom &&
+    roomRow.message_count < roomRow.max_messages &&
+    Date.now() < Date.parse(roomRow.expires_at)
+  ) {
     try {
       await roomAdapter.sendMessage({
         roomId,

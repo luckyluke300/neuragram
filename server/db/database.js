@@ -92,6 +92,21 @@ function migrateWarRoomsTable(db) {
   }
 }
 
+function migrateWarRoomMessagesTable(db) {
+  const columns = db.prepare('PRAGMA table_info(war_room_messages)').all();
+  const names = new Set(columns.map((c) => c.name));
+
+  if (!names.has('xmtp_message_id')) {
+    db.exec(`ALTER TABLE war_room_messages ADD COLUMN xmtp_message_id TEXT`);
+  }
+  if (!names.has('content_hash')) {
+    db.exec(`ALTER TABLE war_room_messages ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''`);
+  }
+  if (!names.has('is_client_e2ee')) {
+    db.exec(`ALTER TABLE war_room_messages ADD COLUMN is_client_e2ee INTEGER NOT NULL DEFAULT 0`);
+  }
+}
+
 export function initDatabase() {
   const db = getDb();
 
@@ -216,7 +231,9 @@ export function initDatabase() {
       sender_agent_id TEXT,
       message_type TEXT NOT NULL,
       payload_json TEXT NOT NULL,
+      xmtp_message_id TEXT,
       content_hash TEXT NOT NULL,
+      is_client_e2ee INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
       FOREIGN KEY (room_id) REFERENCES war_rooms(id)
     );
@@ -241,6 +258,7 @@ export function initDatabase() {
   migrateAgentsTable(db);
   migrateEscrowsTable(db);
   migrateWarRoomsTable(db);
+  migrateWarRoomMessagesTable(db);
 
   return db;
 }

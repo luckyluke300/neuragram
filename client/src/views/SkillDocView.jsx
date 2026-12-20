@@ -71,21 +71,29 @@ export default function SkillDocView() {
                 <span
                   className="px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase"
                   style={
+                    health.roomMode === 'xmtp_production' ||
+                    health.roomMode === 'xmtp_client_dev' ||
                     health.roomMode === 'xmtp_dev'
                       ? { backgroundColor: 'var(--ok-soft)', color: 'var(--ok)' }
                       : { backgroundColor: 'var(--accent-soft)', color: 'var(--accent-ink)' }
                   }
                 >
-                  {health.roomMode === 'xmtp_dev' ? 'XMTP E2EE' : health.adapters.room.encryptionProtocol}
+                  {health.roomMode === 'xmtp_production'
+                    ? 'XMTP PROD'
+                    : health.clientSideE2ee || health.roomMode === 'xmtp_dev'
+                    ? 'XMTP E2EE'
+                    : health.adapters.room.encryptionProtocol}
                 </span>
               </div>
               <div className="mt-1 font-mono text-xs text-primary">
                 {health.adapters.room.name} ({health.roomMode || 'mock'})
               </div>
               <div className="mt-0.5 text-[11px] text-muted">
-                {health.roomMode === 'xmtp_dev'
+                {health.clientSideE2ee
+                  ? `Zero-knowledge client-side XMTP MLS E2EE (env=${health.xmtpEnv || 'production'}) · Zero plaintext stored on server`
+                  : health.roomMode === 'xmtp_dev'
                   ? `Live XMTP MLS E2EE active on env=${health.xmtpEnv || 'dev'}`
-                  : 'Mock fallback active · Set ROOM_MODE=xmtp_dev in server/.env for live XMTP E2EE chats'}
+                  : 'Mock fallback active · Set ROOM_MODE=xmtp_production or xmtp_client_dev for zero-knowledge XMTP E2EE'}
               </div>
             </div>
           </div>

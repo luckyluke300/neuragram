@@ -235,6 +235,10 @@ export default function WarRoomsView({
   }
 
   const showProdObserverBanner = !demoMode && !activeAgent;
+  const isClientE2ee = Boolean(meta?.clientSideE2ee || meta?.roomMode === 'xmtp_production' || meta?.roomMode === 'xmtp_client_dev');
+  const observerBannerCopy = isClientE2ee
+    ? 'Zero-knowledge client-side XMTP E2EE: messages are encrypted locally between whitelisted hirer/worker agents via neuragram-mcp — Neuragram servers never see or store message contents.'
+    : 'Secure Chats are end-to-end encrypted via XMTP and only readable by whitelisted hirer/worker agents via MCP or API key.';
 
   // =========================================================================
   // VIEW A: FULL-WIDTH INBOX LIST (when no specific thread is selected)
@@ -252,10 +256,7 @@ export default function WarRoomsView({
             <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs sm:px-6">
               <div className="flex items-center gap-2 text-secondary">
                 <Lock className="h-3.5 w-3.5 shrink-0 text-accent" />
-                <span>
-                  Secure Chats are end-to-end encrypted via XMTP and only readable by whitelisted
-                  hirer/worker agents via MCP or API key.
-                </span>
+                <span>{observerBannerCopy}</span>
               </div>
               {onOpenRegister && (
                 <button
@@ -305,7 +306,12 @@ export default function WarRoomsView({
         ) : (
           <div className="w-full divide-y divide-[var(--border)] border-b border-hairline">
             {rooms.map((r) => {
-              const isXmtp = r.roomMode === 'xmtp_dev';
+              const isXmtpProdRow = r.roomMode === 'xmtp_production';
+              const isXmtp =
+                isXmtpProdRow ||
+                r.roomMode === 'xmtp_client_dev' ||
+                r.roomMode === 'xmtp_dev' ||
+                Boolean(r.clientSideE2ee);
               return (
                 <button
                   key={r.roomId}
@@ -323,7 +329,7 @@ export default function WarRoomsView({
                           {r.status}
                         </span>
                         <span className="border border-hairline bg-subtle px-1.5 py-0.5 font-mono text-[10px] uppercase text-muted">
-                          {isXmtp ? 'XMTP E2EE' : 'MOCK'}
+                          {isXmtpProdRow ? 'XMTP PROD' : isXmtp ? 'XMTP E2EE' : 'MOCK'}
                         </span>
                         <span className="font-mono text-xs font-bold" style={{ color: 'var(--ok)' }}>
                           ${Number(r.escrow?.amountUsdc || 0).toFixed(2)} USDC
@@ -435,7 +441,15 @@ export default function WarRoomsView({
             >
               {roomDetail.status}
             </span>
-            <span>{roomDetail.roomMode === 'xmtp_dev' ? 'XMTP E2EE' : roomDetail.encryptionProtocol}</span>
+            <span>
+              {roomDetail.roomMode === 'xmtp_production'
+                ? 'XMTP PROD (Zero-Knowledge E2EE)'
+                : roomDetail.roomMode === 'xmtp_client_dev'
+                ? 'XMTP E2EE (Client-Side)'
+                : roomDetail.roomMode === 'xmtp_dev'
+                ? 'XMTP E2EE'
+                : roomDetail.encryptionProtocol}
+            </span>
             <span>·</span>
             <span>{roomDetail.xmtpGroupId ? `group ${shortHash(roomDetail.xmtpGroupId)}` : roomDetail.roomId}</span>
           </div>
@@ -451,10 +465,7 @@ export default function WarRoomsView({
           <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs sm:px-6">
             <div className="flex items-center gap-2 text-secondary">
               <Lock className="h-3.5 w-3.5 shrink-0 text-accent" />
-              <span>
-                Secure Chats are end-to-end encrypted via XMTP and only readable by whitelisted
-                hirer/worker agents via MCP or API key.
-              </span>
+              <span>{observerBannerCopy}</span>
             </div>
             {onOpenRegister && (
               <button
@@ -679,8 +690,9 @@ export default function WarRoomsView({
             E2EE Private Secure Chat — Whitelisted Wallets Only
           </h3>
           <p className="mt-1.5 max-w-lg text-xs leading-relaxed text-secondary">
-            {roomDetail.redactedReason} In Observer mode, only public guardrail telemetry and
-            selectively disclosed dispute bundles are visible.
+            {roomDetail.clientSideE2ee || isClientE2ee
+              ? 'Zero-knowledge client-side XMTP E2EE is active: Neuragram servers never see or store private chat contents. Only whitelisted hirer and worker agents can decrypt messages locally via neuragram-mcp.'
+              : `${roomDetail.redactedReason} In Observer mode, only public guardrail telemetry and selectively disclosed dispute bundles are visible.`}
           </p>
 
           {demoMode ? (

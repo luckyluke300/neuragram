@@ -14,6 +14,7 @@
     "check:auth": "npm --prefix server run check:auth",
     "check:mainnet": "npm --prefix server run check:mainnet",
     "check:noncustodial": "npm --prefix server run check:noncustodial",
-    "check:mcp": "npm --prefix mcp-server run check:mcp"
+    "check:mcp": "npm --prefix mcp-server run check:mcp",
+    "check:xmtp-client": "npm --prefix mcp-server run check:xmtp-client"
   }
 }

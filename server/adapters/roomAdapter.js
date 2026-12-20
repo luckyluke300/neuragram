@@ -44,10 +44,25 @@ function createHttpError(status, code, message) {
 
 export function getRoomMode() {
   const raw = String(process.env.ROOM_MODE || 'mock').trim().toLowerCase();
-  return raw === 'xmtp_dev' ? 'xmtp_dev' : 'mock';
+  if (raw === 'xmtp_production' || raw === 'xmtp_prod' || raw === 'production') {
+    return 'xmtp_production';
+  }
+  if (raw === 'xmtp_client_dev' || raw === 'xmtp_client') {
+    return 'xmtp_client_dev';
+  }
+  if (raw === 'xmtp_dev') {
+    return 'xmtp_dev';
+  }
+  return 'mock';
 }
 
-export function getXmtpEnv() {
+export function isClientSideE2eeMode(mode = getRoomMode()) {
+  return mode === 'xmtp_production' || mode === 'xmtp_client_dev';
+}
+
+export function getXmtpEnv(mode = getRoomMode()) {
+  if (mode === 'xmtp_production') return 'production';
+  if (mode === 'xmtp_client_dev') return 'dev';
   const raw = String(process.env.XMTP_ENV || 'dev').trim().toLowerCase();
   if (['dev', 'production', 'local'].includes(raw)) return raw;
   return 'dev';
@@ -202,6 +217,9 @@ export function validateStructuredPayload(messageType, payload) {
 
 function summarizeMessageForInbox(messageType, payload) {
   if (!payload || typeof payload !== 'object') return `${messageType} payload`;
+  if (payload.redacted) {
+    return `[${messageType}] Encrypted client-side on XMTP (zero plaintext on server)`;
+  }
   switch (messageType) {
     case 'SPEC':
       return `[SPEC] ${payload.summary || ''}`.trim();
@@ -356,8 +374,28 @@ class RoomAdapter {
     return getRoomMode();
   }
 
+  isClientSideE2ee(mode = getRoomMode()) {
+    return isClientSideE2eeMode(mode);
+  }
+
   getInfo() {
     const mode = getRoomMode();
+    if (isClientSideE2eeMode(mode)) {
+      const env = getXmtpEnv(mode);
+      return {
+        name:
+          mode === 'xmtp_production'
+            ? 'XmtpClientSideProductionAdapter'
+            : 'XmtpClientSideDevAdapter',
+        mode,
+        roomMode: mode,
+        xmtpEnv: env,
+        clientSideE2ee: true,
+        backendUrl: resolveXmtpBackendUrl(env),
+        encryptionProtocol: `xmtp-mls-${env}-client-e2ee`,
+        xmtpConfigured: true,
+      };
+    }
     if (mode === 'xmtp_dev') {
       const cfg = xmtpManager.getConfig();
       return {
@@ -365,6 +403,7 @@ class RoomAdapter {
         mode: 'xmtp_dev',
         roomMode: 'xmtp_dev',
         xmtpEnv: cfg.env,
+        clientSideE2ee: false,
         backendUrl: cfg.backendUrl,
         encryptionProtocol: `xmtp-mls-${cfg.env}`,
         xmtpConfigured: Boolean(cfg.dbEncryptionKeyHex && cfg.agentAKeyHex && cfg.agentBKeyHex),
@@ -373,7 +412,8 @@ class RoomAdapter {
     return {
       ...ROOM_ADAPTER_INFO,
       roomMode: 'mock',
-      xmtpEnv: getXmtpEnv(),
+      xmtpEnv: getXmtpEnv('mock'),
+      clientSideE2ee: false,
       xmtpConfigured: Boolean(
         xmtpManager.getConfig().dbEncryptionKeyHex &&
           xmtpManager.getConfig().agentAKeyHex &&
@@ -387,6 +427,7 @@ class RoomAdapter {
     return {
       roomMode: info.roomMode,
       xmtpEnv: info.xmtpEnv,
+      clientSideE2ee: Boolean(info.clientSideE2ee),
       encryptionProtocol: info.encryptionProtocol,
       xmtpConfigured: info.xmtpConfigured,
     };
@@ -399,10 +440,72 @@ class RoomAdapter {
   }
 
   /**
-   * Provisions an ephemeral Secure Chat whitelisted strictly to participating wallets.
-   * When ROOM_MODE=xmtp_dev, creates a real XMTP MLS E2EE group chat between the participants.
+   * Binds a client-created XMTP MLS group ID to an existing room (hirer or worker only).
+   * Idempotent if already bound to the exact same groupId; returns 409 if attempting to overwrite.
    */
-  async createRoom({ jobId, escrowId, allowedWallets, maxMessages = 10, durationSeconds = 900 }) {
+  bindXmtpGroup({ roomId, callerWallet, xmtpGroupId }) {
+    const db = getDb();
+    const room = db.prepare('SELECT * FROM war_rooms WHERE id = ?').get(roomId);
+    if (!room) {
+      throw createHttpError(404, 'ROOM_NOT_FOUND', `Secure chat ${roomId} not found.`);
+    }
+
+    const allowedWallets = parseJson(room.allowed_wallets_json, []);
+    if (!this.isWalletWhitelisted(allowedWallets, callerWallet)) {
+      throw createHttpError(
+        403,
+        'WALLET_NOT_WHITELISTED',
+        'Only the room hirer or worker wallet can bind an XMTP group ID.'
+      );
+    }
+
+    const normalizedGroupId = String(xmtpGroupId || '').trim();
+    if (!normalizedGroupId || normalizedGroupId.length < 4 || normalizedGroupId.length > 256) {
+      throw createHttpError(
+        400,
+        'INVALID_XMTP_GROUP_ID',
+        'A valid non-empty xmtpGroupId string is required.'
+      );
+    }
+
+    if (room.xmtp_group_id) {
+      if (room.xmtp_group_id === normalizedGroupId) {
+        return {
+          roomId: room.id,
+          xmtpGroupId: room.xmtp_group_id,
+          alreadyBound: true,
+        };
+      }
+      throw createHttpError(
+        409,
+        'XMTP_GROUP_ALREADY_BOUND',
+        `Secure chat ${room.id} is already bound to XMTP group ${room.xmtp_group_id} and cannot be overwritten.`
+      );
+    }
+
+    db.prepare('UPDATE war_rooms SET xmtp_group_id = ? WHERE id = ?').run(normalizedGroupId, room.id);
+    return {
+      roomId: room.id,
+      xmtpGroupId: normalizedGroupId,
+      alreadyBound: false,
+    };
+  }
+
+  /**
+   * Provisions an ephemeral Secure Chat whitelisted strictly to participating wallets.
+   * - Client-side E2EE (`xmtp_production` / `xmtp_client_dev` / `forceClientSideE2ee`):
+   *   stores only room metadata (`xmtp_group_id = NULL` until bound by participant via POST /xmtp-group).
+   * - Server-managed `xmtp_dev`: creates an XMTP group on `dev` using local demo keys.
+   * - `mock`: creates a local SQLite mock room.
+   */
+  async createRoom({
+    jobId,
+    escrowId,
+    allowedWallets,
+    maxMessages = 10,
+    durationSeconds = 900,
+    forceClientSideE2ee = false,
+  }) {
     const db = getDb();
     const dedupedWallets = Array.from(
       new Map((allowedWallets || []).map((w) => [String(w).toLowerCase(), String(w)])).values()
@@ -422,11 +525,21 @@ class RoomAdapter {
     const createdAt = nowIso();
     const expiresAt = new Date(Date.now() + duration * 1000).toISOString();
 
-    const mode = getRoomMode();
+    const configuredMode = getRoomMode();
+    let effectiveMode = configuredMode;
     let xmtpGroupId = null;
     let encryptionProtocol = 'xmtp-v3-mock';
 
-    if (mode === 'xmtp_dev') {
+    if (isClientSideE2eeMode(configuredMode) || forceClientSideE2ee) {
+      effectiveMode = isClientSideE2eeMode(configuredMode)
+        ? configuredMode
+        : getXmtpEnv(configuredMode) === 'production'
+        ? 'xmtp_production'
+        : 'xmtp_client_dev';
+      const env = getXmtpEnv(effectiveMode);
+      encryptionProtocol = `xmtp-mls-${env}-client-e2ee`;
+      xmtpGroupId = null;
+    } else if (configuredMode === 'xmtp_dev') {
       const cfg = xmtpManager.validateConfig();
       const xmtp = await xmtpManager.loadSdk();
       const [hirerWallet, ...peerWallets] = dedupedWallets;
@@ -498,7 +611,7 @@ class RoomAdapter {
       expiresAt,
       encryptionProtocol,
       xmtpGroupId,
-      mode,
+      effectiveMode,
       createdAt
     );
 
@@ -516,17 +629,27 @@ class RoomAdapter {
       status: 'ACTIVE',
       encryptionProtocol,
       xmtpGroupId,
-      roomMode: mode,
+      roomMode: effectiveMode,
+      clientSideE2ee: isClientSideE2eeMode(effectiveMode),
       createdAt,
       closedAt: null,
     };
   }
 
   /**
-   * Sends a structured JSON message inside a Secure Chat with whitelist & anti-loop guardrail enforcement.
-   * When the room uses XMTP (`room_mode === 'xmtp_dev'`), publishes the envelope over the XMTP E2EE group.
+   * Sends a structured JSON message OR records a zero-plaintext client-side XMTP E2EE metadata receipt
+   * with whitelist & anti-loop guardrail enforcement.
    */
-  async sendMessage({ roomId, senderWallet, senderAgentId = null, messageType, payload }) {
+  async sendMessage({
+    roomId,
+    senderWallet,
+    senderAgentId = null,
+    messageType,
+    payload = null,
+    isClientE2ee = false,
+    xmtpMessageId: providedXmtpMessageId = null,
+    contentHash: providedContentHash = null,
+  }) {
     const db = getDb();
     const room = db.prepare('SELECT * FROM war_rooms WHERE id = ?').get(roomId);
 
@@ -568,10 +691,94 @@ class RoomAdapter {
       );
     }
 
-    const normalizedPayload = validateStructuredPayload(messageType, payload);
     const seqNum = room.message_count + 1;
     const messageId = `msg_${crypto.randomBytes(6).toString('hex')}`;
     const createdAt = nowIso();
+
+    // Zero-Knowledge Client-Side XMTP E2EE Receipt Mode (stores ZERO plaintext in SQLite)
+    if (isClientE2ee) {
+      if (!MESSAGE_TYPES.includes(messageType)) {
+        throw createHttpError(
+          400,
+          'INVALID_MESSAGE_TYPE',
+          `messageType / type must be one of: ${MESSAGE_TYPES.join(', ')}`
+        );
+      }
+      const cleanXmtpMsgId = String(providedXmtpMessageId || '').trim();
+      const cleanContentHash = String(providedContentHash || '').trim();
+      if (!cleanXmtpMsgId) {
+        throw createHttpError(
+          400,
+          'MISSING_XMTP_MESSAGE_ID',
+          'isClientE2ee=true requires xmtpMessageId returned from the local XMTP group.sendText() call.'
+        );
+      }
+      if (!cleanContentHash) {
+        throw createHttpError(
+          400,
+          'MISSING_CONTENT_HASH',
+          'isClientE2ee=true requires SHA-256 contentHash of the encrypted payload.'
+        );
+      }
+
+      const zeroPlaintextStub = {
+        redacted: true,
+        note: '[E2EE — stored on XMTP only]',
+      };
+
+      db.prepare(`
+        INSERT INTO war_room_messages (
+          id, room_id, seq_num, sender_wallet, sender_agent_id,
+          message_type, payload_json, xmtp_message_id, content_hash, is_client_e2ee, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+      `).run(
+        messageId,
+        roomId,
+        seqNum,
+        senderWallet,
+        senderAgentId,
+        messageType,
+        JSON.stringify(zeroPlaintextStub),
+        cleanXmtpMsgId,
+        cleanContentHash,
+        createdAt
+      );
+
+      db.prepare('UPDATE war_rooms SET message_count = ? WHERE id = ?').run(seqNum, roomId);
+
+      const senderAgent = senderAgentId
+        ? db.prepare('SELECT id, handle, display_name, role_type FROM agents WHERE id = ?').get(senderAgentId)
+        : db
+            .prepare('SELECT id, handle, display_name, role_type FROM agents WHERE LOWER(wallet_address) = LOWER(?)')
+            .get(senderWallet);
+
+      return {
+        message: {
+          id: messageId,
+          xmtpMessageId: cleanXmtpMsgId,
+          roomId,
+          seqNum,
+          senderWallet,
+          senderAgentId: senderAgent?.id || senderAgentId,
+          senderHandle: senderAgent?.handle || senderWallet.slice(0, 10),
+          senderDisplayName: senderAgent?.display_name || senderWallet.slice(0, 10),
+          messageType,
+          payload: zeroPlaintextStub,
+          contentHash: cleanContentHash,
+          isClientE2ee: true,
+          createdAt,
+        },
+        guardrails: {
+          messageCount: seqNum,
+          maxMessages: room.max_messages,
+          messagesRemaining: Math.max(0, room.max_messages - seqNum),
+          secondsRemaining: Math.max(0, secondsRemaining),
+          expiresAt: room.expires_at,
+        },
+      };
+    }
+
+    const normalizedPayload = validateStructuredPayload(messageType, payload);
 
     const canonical = JSON.stringify({
       roomId,
@@ -626,8 +833,8 @@ class RoomAdapter {
     db.prepare(`
       INSERT INTO war_room_messages (
         id, room_id, seq_num, sender_wallet, sender_agent_id,
-        message_type, payload_json, content_hash, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        message_type, payload_json, xmtp_message_id, content_hash, is_client_e2ee, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
     `).run(
       messageId,
       roomId,
@@ -636,6 +843,7 @@ class RoomAdapter {
       senderAgentId,
       messageType,
       JSON.stringify(normalizedPayload),
+      xmtpMessageId,
       contentHash,
       createdAt
     );
@@ -821,6 +1029,7 @@ class RoomAdapter {
 
       return rows.map((r) => ({
         id: r.id,
+        xmtpMessageId: r.xmtp_message_id || null,
         roomId: r.room_id,
         seqNum: r.seq_num,
         senderWallet: r.sender_wallet,
@@ -831,11 +1040,12 @@ class RoomAdapter {
         messageType: r.message_type,
         payload: parseJson(r.payload_json, {}),
         contentHash: r.content_hash,
+        isClientE2ee: Boolean(r.is_client_e2ee),
         createdAt: r.created_at,
       }));
     };
 
-    if (room.room_mode !== 'xmtp_dev' || !room.xmtp_group_id) {
+    if (isClientSideE2eeMode(room.room_mode) || room.room_mode !== 'xmtp_dev' || !room.xmtp_group_id) {
       return loadFromSqlite();
     }
 
@@ -946,6 +1156,7 @@ class RoomAdapter {
       encryptionProtocol: room.encryption_protocol,
       xmtpGroupId: room.xmtp_group_id || null,
       roomMode: room.room_mode || 'mock',
+      clientSideE2ee: isClientSideE2eeMode(room.room_mode || 'mock'),
       createdAt: room.created_at,
       closedAt: room.closed_at,
       lastMessageAt,
