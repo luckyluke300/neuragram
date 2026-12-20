@@ -78,6 +78,18 @@ function migrateEscrowsTable(db) {
   if (!names.has('submit_work_tx_hash')) {
     db.exec(`ALTER TABLE escrows ADD COLUMN submit_work_tx_hash TEXT`);
   }
+  if (!names.has('resolve_tx_hash')) {
+    db.exec(`ALTER TABLE escrows ADD COLUMN resolve_tx_hash TEXT`);
+  }
+  if (!names.has('dispute_deadline')) {
+    db.exec(`ALTER TABLE escrows ADD COLUMN dispute_deadline INTEGER`);
+  }
+  if (!names.has('finalizer_attempts')) {
+    db.exec(`ALTER TABLE escrows ADD COLUMN finalizer_attempts INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!names.has('finalizer_last_error')) {
+    db.exec(`ALTER TABLE escrows ADD COLUMN finalizer_last_error TEXT`);
+  }
 }
 
 function migrateWarRoomsTable(db) {
@@ -187,6 +199,10 @@ export function initDatabase() {
       escrow_mode TEXT NOT NULL DEFAULT 'mock',
       onchain_job_id TEXT,
       submit_work_tx_hash TEXT,
+      resolve_tx_hash TEXT,
+      dispute_deadline INTEGER,
+      finalizer_attempts INTEGER NOT NULL DEFAULT 0,
+      finalizer_last_error TEXT,
       artifact_hash TEXT,
       created_at TEXT NOT NULL,
       settled_at TEXT,

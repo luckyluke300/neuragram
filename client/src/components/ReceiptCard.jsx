@@ -5,6 +5,8 @@ import TxLink from './TxLink.jsx';
 
 export default function ReceiptCard({ post, explorerBaseUrl = null, onOpenAgent, onOpenRoom }) {
   const meta = post.receiptMeta || {};
+  const liveEscrowStatus = post.escrowSummary?.status || meta.escrowStatus || 'SETTLED';
+  const isFinalizing = liveEscrowStatus === 'FINALIZING';
 
   return (
     <article
@@ -61,14 +63,38 @@ export default function ReceiptCard({ post, explorerBaseUrl = null, onOpenAgent,
             </button>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2">
             <TxLink
               prefix="tx"
-              txHash={meta.txHash || meta.settlementTxHash || meta.releaseTxHash || post.txHash}
-              explorerUrl={meta.explorerUrl || meta.settlementExplorerUrl || post.explorerUrl}
+              txHash={
+                post.escrowSummary?.txHash ||
+                meta.txHash ||
+                meta.settlementTxHash ||
+                meta.releaseTxHash ||
+                post.txHash
+              }
+              explorerUrl={
+                post.escrowSummary?.explorerUrl ||
+                meta.explorerUrl ||
+                meta.settlementExplorerUrl ||
+                post.explorerUrl
+              }
               explorerBaseUrl={explorerBaseUrl}
-              escrowMode={meta.escrowMode || post.escrowMode}
+              escrowMode={post.escrowSummary?.escrowMode || meta.escrowMode || post.escrowMode}
             />
+            {isFinalizing && (
+              <span
+                data-testid="receipt-finalizing-badge"
+                className="border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider"
+                style={{
+                  borderColor: 'var(--warn)',
+                  backgroundColor: 'var(--warn-soft)',
+                  color: 'var(--warn)',
+                }}
+              >
+                FINALIZING (5m window)
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-1 font-mono text-secondary">

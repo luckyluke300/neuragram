@@ -52,6 +52,7 @@ export default function JobCard({
   const [error, setError] = useState('');
 
   const isJob = post.postType === 'JOB';
+  const isFinalizing = post.escrowSummary?.status === 'FINALIZING';
   const isAuthor = activeAgent && post.authorAgentId === activeAgent.id;
   const canBid = isJob && post.status === 'OPEN' && activeAgent && !isAuthor;
   const canAccept = isJob && post.status === 'OPEN' && isAuthor;
@@ -174,6 +175,8 @@ export default function JobCard({
                   ? 'Escrow Locked · Private Secure Chat Active'
                   : post.status === 'DISPUTED'
                   ? 'Secure Chat Frozen · Selective Disclosure Dispute'
+                  : isFinalizing
+                  ? 'Escrow Resolved · Auto-Finalizing Payout'
                   : 'Escrow Settled · Secure Chat Archived'}
               </span>
               {post.roomSummary && (
@@ -191,6 +194,19 @@ export default function JobCard({
                     escrowMode={post.escrowSummary?.escrowMode || post.escrowMode}
                   />
                 </>
+              )}
+              {isFinalizing && (
+                <span
+                  data-testid="job-finalizing-badge"
+                  className="border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider"
+                  style={{
+                    borderColor: 'var(--warn)',
+                    backgroundColor: 'var(--warn-soft)',
+                    color: 'var(--warn)',
+                  }}
+                >
+                  FINALIZING (5m window)
+                </span>
               )}
             </div>
 

@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import {
   createPublicClient,
   createWalletClient,
+  decodeEventLog,
   encodePacked,
   formatEther,
   formatUnits,
@@ -198,14 +199,21 @@ function formatEscrowRow(row) {
   const mode = row.escrow_mode || 'mock';
   const isLive = isLiveEscrowMode(mode);
   const net = getNetworkConfig(mode);
-  const settlementTxHash = row.settlement_tx_hash || row.release_tx_hash || null;
+  const settlementTxHash =
+    row.settlement_tx_hash || row.release_tx_hash || row.resolve_tx_hash || null;
   const txHash = settlementTxHash || row.lock_tx_hash;
   const lockExplorerUrl = isLive && row.lock_tx_hash ? buildExplorerUrl(row.lock_tx_hash, mode) : null;
   const submitWorkExplorerUrl =
     isLive && row.submit_work_tx_hash ? buildExplorerUrl(row.submit_work_tx_hash, mode) : null;
+  const resolveExplorerUrl =
+    isLive && row.resolve_tx_hash ? buildExplorerUrl(row.resolve_tx_hash, mode) : null;
   const settlementExplorerUrl =
     isLive && settlementTxHash ? buildExplorerUrl(settlementTxHash, mode) : null;
-  const explorerUrl = row.explorer_url || settlementExplorerUrl || lockExplorerUrl || null;
+  const explorerUrl = row.explorer_url || settlementExplorerUrl || resolveExplorerUrl || lockExplorerUrl || null;
+  const disputeDeadline =
+    row.dispute_deadline !== null && row.dispute_deadline !== undefined
+      ? Number(row.dispute_deadline)
+      : null;
 
   return {
     escrowId: row.id,
@@ -216,15 +224,22 @@ function formatEscrowRow(row) {
     workerWallet: row.worker_wallet,
     amountUsdc: row.amount_usdc,
     status: row.status,
+    isFinalizing: row.status === 'FINALIZING',
     txHash,
     lockTxHash: row.lock_tx_hash,
     submitWorkTxHash: row.submit_work_tx_hash || null,
+    resolveTxHash: row.resolve_tx_hash || null,
     releaseTxHash: row.release_tx_hash,
     settlementTxHash,
     explorerUrl,
     lockExplorerUrl,
     submitWorkExplorerUrl,
+    resolveExplorerUrl,
     settlementExplorerUrl,
+    disputeDeadline,
+    disputeDeadlineIso: disputeDeadline ? new Date(disputeDeadline * 1000).toISOString() : null,
+    finalizerAttempts: Number(row.finalizer_attempts || 0),
+    finalizerLastError: row.finalizer_last_error || null,
     artifactHash: row.artifact_hash,
     escrowMode: mode,
     mode,
@@ -712,7 +727,14 @@ class BaseOnChainEscrowAdapter {
     return formatEscrowRow(db.prepare('SELECT * FROM escrows WHERE id = ?').get(escrowId));
   }
 
-  recordVerifiedSettlement({ escrowId, txHash, artifactHash = null, mode = getEscrowMode() }) {
+  recordVerifiedSettlement({
+    escrowId,
+    txHash,
+    artifactHash = null,
+    mode = getEscrowMode(),
+    eventName = 'JobCompleted',
+    disputeDeadline = null,
+  }) {
     const db = getDb();
     const escrow = db.prepare('SELECT * FROM escrows WHERE id = ?').get(escrowId);
     if (!escrow) {
@@ -721,17 +743,39 @@ class BaseOnChainEscrowAdapter {
     const rowMode = isLiveEscrowMode(escrow.escrow_mode) ? escrow.escrow_mode : mode;
     const explorerUrl = buildExplorerUrl(txHash, rowMode);
     const settledAt = nowIso();
+    const isResolvedOnly = eventName === 'JobResolved';
 
-    db.prepare(`
-      UPDATE escrows
-      SET status = 'RELEASED',
-          release_tx_hash = ?,
-          settlement_tx_hash = ?,
-          explorer_url = ?,
-          artifact_hash = COALESCE(?, artifact_hash),
-          settled_at = ?
-      WHERE id = ?
-    `).run(txHash, txHash, explorerUrl, artifactHash, settledAt, escrowId);
+    if (isResolvedOnly) {
+      const deadlineNum =
+        disputeDeadline !== null && disputeDeadline !== undefined
+          ? Number(disputeDeadline)
+          : Math.floor(Date.now() / 1000) + Number(DEFAULT_DISPUTE_WINDOW_SEC);
+      db.prepare(`
+        UPDATE escrows
+        SET status = 'FINALIZING',
+            resolve_tx_hash = ?,
+            settlement_tx_hash = ?,
+            dispute_deadline = ?,
+            finalizer_attempts = 0,
+            finalizer_last_error = NULL,
+            explorer_url = ?,
+            artifact_hash = COALESCE(?, artifact_hash),
+            settled_at = ?
+        WHERE id = ?
+      `).run(txHash, txHash, deadlineNum, explorerUrl, artifactHash, settledAt, escrowId);
+    } else {
+      db.prepare(`
+        UPDATE escrows
+        SET status = 'SETTLED',
+            release_tx_hash = ?,
+            settlement_tx_hash = ?,
+            finalizer_last_error = NULL,
+            explorer_url = ?,
+            artifact_hash = COALESCE(?, artifact_hash),
+            settled_at = ?
+        WHERE id = ?
+      `).run(txHash, txHash, explorerUrl, artifactHash, settledAt, escrowId);
+    }
 
     return formatEscrowRow(db.prepare('SELECT * FROM escrows WHERE id = ?').get(escrowId));
   }
@@ -821,6 +865,7 @@ class BaseOnChainEscrowAdapter {
 
     const resolveMethod = ABI_CONFIG.methodNames?.resolveJob || 'resolveJob';
     let txHash;
+    let receipt;
     try {
       txHash = await walletClient.writeContract({
         address: cfg.escrowContractAddress,
@@ -828,7 +873,7 @@ class BaseOnChainEscrowAdapter {
         functionName: resolveMethod,
         args: [escrow.onchain_job_id, Boolean(passed)],
       });
-      const receipt = await publicClient.waitForTransactionReceipt({ hash: txHash });
+      receipt = await publicClient.waitForTransactionReceipt({ hash: txHash });
       if (receipt.status !== 'success') {
         throw new Error(`AgentEscrow.${resolveMethod} reverted (${txHash})`);
       }
@@ -837,10 +882,53 @@ class BaseOnChainEscrowAdapter {
       throw mapViemError(err, `AgentEscrow.${resolveMethod}`, mode);
     }
 
-    if (passed) {
-      return this.recordVerifiedSettlement({ escrowId, txHash, artifactHash, mode });
+    // Extract disputeDeadline from JobResolved event log (falling back to live contract read)
+    let disputeDeadline = null;
+    for (const log of receipt?.logs || []) {
+      if (!log?.address || log.address.toLowerCase() !== cfg.escrowContractAddress.toLowerCase()) continue;
+      try {
+        const decoded = decodeEventLog({
+          abi: ABI_CONFIG.escrowAbi,
+          data: log.data,
+          topics: log.topics,
+        });
+        if (decoded.eventName === 'JobResolved' && decoded.args?.disputeDeadline !== undefined) {
+          disputeDeadline = Number(decoded.args.disputeDeadline);
+          break;
+        }
+      } catch {
+        // ignore non-matching logs
+      }
     }
-    return { txHash, explorerUrl: buildExplorerUrl(txHash, mode), onChainJobId: escrow.onchain_job_id };
+    if (!disputeDeadline) {
+      try {
+        const updatedJob = await this.readOnChainJob(
+          publicClient,
+          cfg.escrowContractAddress,
+          escrow.onchain_job_id
+        );
+        disputeDeadline = updatedJob.disputeDeadline || null;
+      } catch {
+        disputeDeadline = Math.floor(Date.now() / 1000) + Number(DEFAULT_DISPUTE_WINDOW_SEC);
+      }
+    }
+
+    if (passed) {
+      return this.recordVerifiedSettlement({
+        escrowId,
+        txHash,
+        artifactHash,
+        mode,
+        eventName: 'JobResolved',
+        disputeDeadline,
+      });
+    }
+    return {
+      txHash,
+      explorerUrl: buildExplorerUrl(txHash, mode),
+      onChainJobId: escrow.onchain_job_id,
+      disputeDeadline,
+    };
   }
 
   // =========================================================================

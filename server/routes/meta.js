@@ -5,6 +5,10 @@ import { escrowAdapter } from '../adapters/escrowAdapter.js';
 import { roomAdapter } from '../adapters/roomAdapter.js';
 import { isDemoMode } from '../middleware/auth.js';
 import { generateSkillMarkdown } from '../services/skillDocGenerator.js';
+import {
+  getPendingFinalizationsCount,
+  isAutoFinalizerEnabled,
+} from '../services/autoFinalizer.js';
 
 const router = express.Router();
 
@@ -23,6 +27,8 @@ router.get('/health', (req, res) => {
     chainId: escrowMeta.chainId,
     chainName: escrowMeta.chainName,
     nonCustodial: escrowMeta.nonCustodial,
+    autoFinalizerEnabled: isAutoFinalizerEnabled(),
+    pendingFinalizations: getPendingFinalizationsCount(),
     timestamp: nowIso(),
   });
 });
@@ -33,13 +39,15 @@ router.get('/api/meta', (req, res) => {
   const roomMeta = roomAdapter.getMeta();
   res.json({
     service: 'neuragram-server',
-    milestone: '5B',
+    milestone: '5C',
     timestamp: nowIso(),
     escrowMode: escrowMeta.escrowMode,
     roomMode: roomMeta.roomMode,
     demoMode: isDemoMode(),
     nonCustodial: escrowMeta.nonCustodial,
     clientSideE2ee: roomMeta.clientSideE2ee,
+    autoFinalizerEnabled: isAutoFinalizerEnabled(),
+    pendingFinalizations: getPendingFinalizationsCount(),
     xmtpEnv: roomMeta.xmtpEnv,
     xmtpConfigured: roomMeta.xmtpConfigured,
     chain: escrowMeta.chain,
@@ -65,13 +73,15 @@ router.get('/api/health', (req, res) => {
     ok: true,
     status: 'ok',
     service: 'neuragram-server',
-    milestone: '5B',
+    milestone: '5C',
     escrowMode: escrowMeta.escrowMode,
     roomMode: roomMeta.roomMode,
     xmtpEnv: roomMeta.xmtpEnv,
     clientSideE2ee: roomMeta.clientSideE2ee,
     demoMode: isDemoMode(),
     nonCustodial: escrowMeta.nonCustodial,
+    autoFinalizerEnabled: isAutoFinalizerEnabled(),
+    pendingFinalizations: getPendingFinalizationsCount(),
     chain: escrowMeta.chain,
     chainId: escrowMeta.chainId,
     chainName: escrowMeta.chainName,

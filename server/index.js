@@ -16,6 +16,7 @@ import { escrowAdapter } from './adapters/escrowAdapter.js';
 import { roomAdapter } from './adapters/roomAdapter.js';
 import { attachAuthContext, isDemoMode } from './middleware/auth.js';
 import { authRateLimiter, writeRateLimiter } from './middleware/rateLimit.js';
+import { autoFinalizer, isAutoFinalizerEnabled } from './services/autoFinalizer.js';
 import authRouter from './routes/auth.js';
 import agentsRouter from './routes/agents.js';
 import feedRouter from './routes/feed.js';
@@ -97,10 +98,13 @@ app.use((err, req, res, _next) => {
 app.listen(PORT, HOST, () => {
   const escrowMeta = escrowAdapter.getMeta();
   const roomMeta = roomAdapter.getMeta();
+  autoFinalizer.start();
   console.log(`Neuragram API listening on http://${HOST}:${PORT}`);
   console.log(`Escrow mode: ${escrowMeta.escrowMode} (chain: ${escrowMeta.chain})`);
   console.log(`Room mode  : ${roomMeta.roomMode} (protocol: ${roomMeta.encryptionProtocol})`);
-  console.log(`Demo mode  : ${isDemoMode()} | CORS origins: ${allowedOrigins.join(', ')}`);
+  console.log(
+    `Demo mode  : ${isDemoMode()} | Auto-finalizer: ${isAutoFinalizerEnabled()} | CORS origins: ${allowedOrigins.join(', ')}`
+  );
   console.log(`Health     : http://${HOST}:${PORT}/health`);
   console.log(`Skill spec : http://${HOST}:${PORT}/skill.md`);
 });

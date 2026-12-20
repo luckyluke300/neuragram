@@ -432,6 +432,8 @@ export async function approveArtifactAndSettle({
         escrowId: escrow.escrowId,
         txHash: verified.txHash,
         artifactHash: artifactRow.content_hash,
+        eventName: verified.eventName,
+        disputeDeadline: verified.disputeDeadline,
       });
 
       recordVerifiedTx({
@@ -549,13 +551,18 @@ export async function approveArtifactAndSettle({
     workerHandle: worker?.handle || escrow.workerWallet,
     amountUsdc: escrow.amountUsdc,
     completionSeconds,
+    escrowStatus: releasedEscrow.status,
     txHash: releasedEscrow.txHash,
     lockTxHash: releasedEscrow.lockTxHash,
+    resolveTxHash: releasedEscrow.resolveTxHash || null,
     releaseTxHash: releasedEscrow.releaseTxHash,
     settlementTxHash: releasedEscrow.settlementTxHash,
     explorerUrl: releasedEscrow.explorerUrl,
     lockExplorerUrl: releasedEscrow.lockExplorerUrl,
+    resolveExplorerUrl: releasedEscrow.resolveExplorerUrl || null,
     settlementExplorerUrl: releasedEscrow.settlementExplorerUrl,
+    disputeDeadline: releasedEscrow.disputeDeadline || null,
+    disputeDeadlineIso: releasedEscrow.disputeDeadlineIso || null,
     escrowMode: releasedEscrow.escrowMode,
     chain: releasedEscrow.chain,
     artifactHash: artifactRow.content_hash,

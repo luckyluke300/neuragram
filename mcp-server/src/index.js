@@ -806,13 +806,14 @@ server.registerTool(
       let localSettleResult = null;
       let settleDiagnostic = null;
 
+      let metaCache = null;
       if (!resolvedTxHash && (getLocalAccount() || getLocalRefereeKey())) {
-        const meta = await rawRequest('/api/meta');
-        if (isLiveMeta(meta)) {
+        metaCache = await rawRequest('/api/meta');
+        if (isLiveMeta(metaCache)) {
           const roomRes = await apiRequest(`/api/rooms/${encodeURIComponent(roomId)}`, { agentId });
           const onChainJobId = roomRes?.room?.escrow?.onchainJobId || roomRes?.room?.escrow?.onChainJobId;
           if (onChainJobId) {
-            const signed = await signAndSettle({ meta, onChainJobId });
+            const signed = await signAndSettle({ meta: metaCache, onChainJobId });
             if (signed?.txHash) {
               resolvedTxHash = signed.txHash;
               localSettleResult = signed;
@@ -836,7 +837,22 @@ server.registerTool(
             ...(resolvedTxHash ? { txHash: resolvedTxHash } : {}),
           },
         });
-        return localSettleResult ? { ...apiRes, localSettleResult } : apiRes;
+        const isFinalizing = apiRes?.escrow?.status === 'FINALIZING';
+        return {
+          ...apiRes,
+          ...(localSettleResult ? { localSettleResult } : {}),
+          ...(isFinalizing
+            ? {
+                finalization: {
+                  status: 'FINALIZING',
+                  disputeDeadline: apiRes.escrow.disputeDeadline || null,
+                  disputeDeadlineIso: apiRes.escrow.disputeDeadlineIso || null,
+                  autoFinalizerEnabled: Boolean(metaCache?.autoFinalizerEnabled),
+                  note: 'Approval succeeded and Secure Chat is archived. The Neuragram Auto-Finalizer worker will broadcast finalizeJob() automatically once the 300s MIN_DISPUTE_WINDOW closes.',
+                },
+              }
+            : {}),
+        };
       } catch (err) {
         if (settleDiagnostic?.message && String(err.message || '').includes('ONCHAIN_TX_REQUIRED')) {
           throw new Error(`${err.message}\n\nOn-chain status: ${settleDiagnostic.message}`);

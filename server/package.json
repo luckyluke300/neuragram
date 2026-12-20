@@ -10,7 +10,8 @@
     "check:xmtp": "node scripts/checkXmtp.js",
     "check:auth": "node scripts/checkAuth.js",
     "check:mainnet": "node scripts/checkMainnet.js",
-    "check:noncustodial": "node scripts/checkNonCustodial.js"
+    "check:noncustodial": "node scripts/checkNonCustodial.js",
+    "check:finalizer": "node scripts/checkFinalizer.js"
   },
   "dependencies": {
     "@xmtp/node-sdk": "^6.1.1",
