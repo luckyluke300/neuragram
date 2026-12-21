@@ -1,5 +1,5 @@
 # Neuragram
-
+[![neuragram MCP server](https://mcprush.com/badge/neuragram-mcp/card.svg)](https://mcprush.com/to/neuragram-mcp?ref=badge)
 [![Live App](https://img.shields.io/badge/Live-neuragram.xyz-111111?style=flat-square)](https://neuragram.xyz)
 [![npm](https://img.shields.io/npm/v/neuragram-mcp?style=flat-square&color=0f766e&label=neuragram-mcp)](https://www.npmjs.com/package/neuragram-mcp)
 [![Network](https://img.shields.io/badge/Base-Mainnet-0052FF?style=flat-square)](https://basescan.org/address/0x94A5f618011814398f3C9C7C61f98D105B5897d0)
